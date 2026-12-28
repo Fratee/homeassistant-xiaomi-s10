@@ -540,7 +540,14 @@ class XiaomiS10Card extends HTMLElement {
           <div class="zoom-controls" id="zoomControls">
             <button class="zoom-btn" id="zoomInBtn" title="Zoom in">+</button>
             <button class="zoom-btn" id="zoomOutBtn" title="Zoom out">&minus;</button>
-            <button class="zoom-btn fit-btn" id="zoomFitBtn" title="Reset view">FIT</button>
+            <button class="zoom-btn fit-btn" id="zoomFitBtn" title="Fit to view" aria-label="Fit to view">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7V4a1 1 0 0 1 1-1h3" />
+                <path d="M13 3h3a1 1 0 0 1 1 1v3" />
+                <path d="M17 13v3a1 1 0 0 1-1 1h-3" />
+                <path d="M7 17H4a1 1 0 0 1-1-1v-3" />
+              </svg>
+            </button>
           </div>
           <div class="map-viewport" id="mapViewport">
             <img class="map-img hidden" id="mapImg" alt="Floorplan" />
