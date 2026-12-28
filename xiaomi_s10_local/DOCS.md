@@ -24,13 +24,13 @@ Under device **Xiaomi Robot Vacuum S10**:
 
 ## Interactive Lovelace Dashboard Card (Works over HTTPS / Nabu Casa / Mobile App)
 
-You can embed an interactive floorplan card (tap rooms, drag cleaning zones, click Go-To, Start/Pause/Dock) on any Home Assistant dashboard:
+The add-on **automatically installs and updates** `/config/www/xiaomi-s10-card.js` every time it starts!
 
-1. Download **`xiaomi-s10-card.js`** from the add-on's **Settings** tab (or copy `lovelace/xiaomi-s10-card.js` from this repo) into your Home Assistant `/config/www/xiaomi-s10-card.js`.
+1. Start (or restart) the add-on.
 2. In Home Assistant go to **Settings → Dashboards → ⋮ (top right) → Resources → Add Resource**:
    - **URL:** `/local/xiaomi-s10-card.js`
    - **Resource type:** `JavaScript Module`
-3. Reload your browser, click **Edit Dashboard → Add Card**, search for **Xiaomi S10 Interactive Floorplan** (or paste YAML):
+3. Hard-refresh your browser (`Ctrl+Shift+R`), click **Edit Dashboard → Add Card**, and pick **Xiaomi S10 Interactive Floorplan** (or paste YAML):
 ```yaml
 type: custom:xiaomi-s10-card
 ```
