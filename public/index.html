@@ -553,29 +553,68 @@
           Controls the robot's locale (e.g. default room names). Spoken audio comes from the installed Voice Pack shown above — install a pack archive below to change spoken voice.
         </p>
 
-        <details class="sub-details">
-          <summary>Install Voice Pack Archive (URL + MD5)</summary>
-          <div class="form-stack" style="margin-top: 10px;">
-            <div class="grid-3">
-              <label>
-                <span class="label">Voice Pack ID (e.g. it_IT, en_US)</span>
-                <input type="text" id="voicePackId" class="editor-input" placeholder="e.g. en_US" maxlength="64" />
-              </label>
-              <label>
-                <span class="label">Package URL (.tar.gz)</span>
-                <input type="text" id="voicePackUrl" class="editor-input" placeholder="https://example.com/voice.tar.gz" />
-              </label>
-              <label>
-                <span class="label">MD5 Checksum (32 hex)</span>
-                <input type="text" id="voicePackMd5" class="editor-input mono" placeholder="0123456789abcdef..." maxlength="32" />
-              </label>
-            </div>
-            <div class="action-row compact" style="margin-top: 0;">
-              <button class="btn btn-primary btn-sm" id="installVoicePackBtn">Download &amp; Install Pack</button>
-              <span class="muted small" id="voiceDownloadProgress" style="margin: 0;"></span>
-            </div>
+        <div class="editor-divider">
+          <div class="label">Voice Pack Installer (Spoken Audio — Service 14)</div>
+          <p class="muted small">
+            The S10 stores one voice audio pack at a time (currently shown above). Upload a <code>.zip</code> voice pack locally (MD5 &amp; LAN serving are automatic) or install from a direct URL.
+          </p>
+
+          <div class="grid-2" style="margin-bottom: 10px;">
+            <label>
+              <span class="label">Target Voice Pack Locale</span>
+              <select id="voicePackLocaleSelect" class="editor-input">
+                <option value="en_US">English (en_US)</option>
+                <option value="it_IT">Italian (it_IT)</option>
+                <option value="de_DE">German (de_DE)</option>
+                <option value="fr_FR">French (fr_FR)</option>
+                <option value="es_ES">Spanish (es_ES)</option>
+                <option value="pt_PT">Portuguese (pt_PT)</option>
+                <option value="nl_NL">Dutch (nl_NL)</option>
+                <option value="pl_PL">Polish (pl_PL)</option>
+                <option value="ru_RU">Russian (ru_RU)</option>
+                <option value="tr_TR">Turkish (tr_TR)</option>
+                <option value="zh_CN">Chinese Simplified (zh_CN)</option>
+                <option value="zh_TW">Chinese Traditional (zh_TW)</option>
+                <option value="ja_JP">Japanese (ja_JP)</option>
+                <option value="ko_KR">Korean (ko_KR)</option>
+              </select>
+            </label>
+            <label>
+              <span class="label">Local Voice Pack (.zip with .mp3 files)</span>
+              <div class="action-row compact" style="margin-top: 0;">
+                <input type="file" id="voiceZipInput" accept=".zip,application/zip" class="hidden" />
+                <button class="btn btn-primary btn-sm" id="uploadVoiceZipBtn">Choose .zip &amp; Flash</button>
+              </div>
+            </label>
           </div>
-        </details>
+          <div class="bar hidden" id="voiceProgressBarWrap" style="margin-bottom: 6px;">
+            <div class="bar-fill" id="voiceProgressBar" style="width: 0%;"></div>
+          </div>
+          <div class="muted small" id="voiceDownloadProgress" style="margin: 0;"></div>
+
+          <details class="sub-details">
+            <summary>Advanced: Install Voice Pack from Direct URL + MD5</summary>
+            <div class="form-stack" style="margin-top: 10px;">
+              <div class="grid-3">
+                <label>
+                  <span class="label">Voice Pack ID</span>
+                  <input type="text" id="voicePackId" class="editor-input" placeholder="e.g. en_US" maxlength="64" />
+                </label>
+                <label>
+                  <span class="label">Package URL (.zip)</span>
+                  <input type="text" id="voicePackUrl" class="editor-input" placeholder="https://example.com/en_US.zip" />
+                </label>
+                <label>
+                  <span class="label">MD5 Checksum (32 hex)</span>
+                  <input type="text" id="voicePackMd5" class="editor-input mono" placeholder="0123456789abcdef..." maxlength="32" />
+                </label>
+              </div>
+              <div class="action-row compact" style="margin-top: 0;">
+                <button class="btn btn-secondary btn-sm" id="installVoicePackBtn">Download &amp; Install URL</button>
+              </div>
+            </div>
+          </details>
+        </div>
       </section>
 
       <!-- Map Sync, Cloud Privacy & Webhook -->

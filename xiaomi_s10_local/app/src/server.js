@@ -82,6 +82,25 @@ function isAllowedIngressClient(req) {
   return INGRESS_ALLOWED_IPS.has(remote);
 }
 
+function isRobotLanClient(req, robotIp) {
+  if (!robotIp) return false;
+  const remote = req.socket?.remoteAddress || '';
+  return remote === robotIp || remote === `::ffff:${robotIp}`;
+}
+
+function pickLanIpForRobot(robotIp) {
+  const targetPrefix = String(robotIp || '').split('.').slice(0, 3).join('.');
+  let fallback = null;
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const iface of list || []) {
+      if (iface.family !== 'IPv4' || iface.internal || iface.address.startsWith('169.254.')) continue;
+      if (targetPrefix && iface.address.startsWith(targetPrefix + '.')) return iface.address;
+      if (!fallback) fallback = iface.address;
+    }
+  }
+  return fallback;
+}
+
 function redactSecrets(obj) {
   if (obj === null || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map(redactSecrets);
@@ -158,6 +177,15 @@ function startServer() {
     const cutoff = Date.now() - 10 * 60 * 1000;
     for (const [id, entry] of pending2FASessions) {
       if (entry.createdAt < cutoff) pending2FASessions.delete(id);
+    }
+  }
+
+  // Ephemeral local voice pack .zip blobs served over LAN to the robot during A14.1 install (10-min TTL)
+  const pendingVoicePacks = new Map();
+  function pruneVoicePacks() {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    for (const [tok, entry] of pendingVoicePacks) {
+      if (entry.createdAt < cutoff) pendingVoicePacks.delete(tok);
     }
   }
 
@@ -350,18 +378,45 @@ function startServer() {
   const pathTimer = setInterval(pollLivePath, 2000);
 
   const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const { pathname } = url;
+
+    // Ephemeral LAN-only voice pack download for the robot itself (unguessable 24-hex token)
+    const isVoicePkgRoute = req.method === 'GET' && /^\/api\/voice\/pkg\/[a-f0-9]{24}\.zip$/.test(pathname);
+
     // In Home Assistant OS add-on mode, restrict HTTP to HA Ingress proxy & loopback
-    // so other LAN devices cannot bypass Home Assistant authentication on port 3000.
-    if (cfg.isHaAddon && process.env.ALLOW_DIRECT_HTTP !== 'true' && !isAllowedIngressClient(req)) {
+    // (plus the robot's own LAN IP solely for ephemeral /api/voice/pkg/<token>.zip fetches).
+    if (
+      cfg.isHaAddon &&
+      process.env.ALLOW_DIRECT_HTTP !== 'true' &&
+      !isAllowedIngressClient(req) &&
+      !(isVoicePkgRoute && isRobotLanClient(req, cfg.ip))
+    ) {
       res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden: Access via Home Assistant Ingress only.');
       return;
     }
 
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const { pathname } = url;
-
     try {
+      // Serve temporary uploaded .zip voice pack to the robot over LAN
+      if (isVoicePkgRoute) {
+        pruneVoicePacks();
+        const tok = pathname.slice('/api/voice/pkg/'.length, -'.zip'.length);
+        const entry = pendingVoicePacks.get(tok);
+        if (!entry) {
+          res.writeHead(404, SECURITY_HEADERS);
+          res.end('Voice pack expired or not found');
+          return;
+        }
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/zip',
+          'Content-Length': entry.buf.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(entry.buf);
+        return;
+      }
       // SSE live stream
       if (req.method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, {
@@ -828,6 +883,38 @@ function startServer() {
           const result = await robot.installVoicePack({ targetVoice, url: voiceUrl, md5 });
           return sendJson(res, 200, { ok: true, targetVoice, result });
         } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      // Upload a local .zip voice pack, compute MD5, host over LAN, and flash to robot via A14.1
+      if (req.method === 'POST' && pathname === '/api/voice/upload') {
+        pruneVoicePacks();
+        const { targetVoice, dataBase64 } = await readBody(req, 26 * 1024 * 1024);
+        if (!targetVoice || !dataBase64) {
+          return sendJson(res, 400, { ok: false, error: 'targetVoice and .zip file dataBase64 are required' });
+        }
+        const buf = Buffer.from(dataBase64, 'base64');
+        if (buf.length < 4 || buf.length > 20 * 1024 * 1024) {
+          return sendJson(res, 400, { ok: false, error: 'Voice pack .zip must be under 20 MB' });
+        }
+        // Verify ZIP magic bytes (PK\x03\x04)
+        if (buf[0] !== 0x50 || buf[1] !== 0x4b) {
+          return sendJson(res, 400, { ok: false, error: 'File does not appear to be a valid .zip archive' });
+        }
+        const lanIp = pickLanIpForRobot(cfg.ip);
+        if (!lanIp) {
+          return sendJson(res, 500, { ok: false, error: 'Could not determine local LAN IP reachable by the robot' });
+        }
+        const md5 = crypto.createHash('md5').update(buf).digest('hex');
+        const tok = crypto.randomBytes(12).toString('hex');
+        pendingVoicePacks.set(tok, { buf, md5, createdAt: Date.now() });
+        const voiceUrl = `http://${lanIp}:${cfg.port}/api/voice/pkg/${tok}.zip`;
+        try {
+          const result = await robot.installVoicePack({ targetVoice, url: voiceUrl, md5 });
+          return sendJson(res, 200, { ok: true, targetVoice, md5, size: buf.length, result });
+        } catch (err) {
+          pendingVoicePacks.delete(tok);
           return sendJson(res, 400, { ok: false, error: err.message });
         }
       }

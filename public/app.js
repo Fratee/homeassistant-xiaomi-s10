@@ -664,29 +664,63 @@ function renderHistory(data) {
     .join('');
 }
 
+let voicePollTimer = null;
+
 async function loadVoiceStatus(showToastMsg = false) {
   try {
     const res = await api('/api/voice/status');
     const packLabel = res.curVoice || '--';
     const langLabel = res.curLang || currentState?.curLang || '--';
     const parts = [`Active Voice Pack: ${packLabel}`, `System Language: ${langLabel}`];
+    const pct = Number(res.downloadProgress);
     const downloading =
-      (res.downloadProgress !== null && res.downloadProgress !== undefined && res.downloadProgress > 0 && res.downloadProgress < 100) ||
+      (Number.isFinite(pct) && pct > 0 && pct < 100) ||
       (res.targetVoice && res.curVoice && res.targetVoice !== res.curVoice && res.downloadStatus > 0);
+    const barWrap = $('voiceProgressBarWrap');
+    const barFill = $('voiceProgressBar');
+
     if (downloading) {
-      parts.push(`Downloading ${res.targetVoice || ''}: ${res.downloadProgress ?? 0}%`);
-      $('voiceDownloadProgress').textContent = `Downloading ${res.targetVoice || 'pack'}: ${res.downloadProgress ?? 0}% (status ${res.downloadStatus ?? '--'})`;
-    } else if (res.downloadProgress === 100 && res.targetVoice) {
-      $('voiceDownloadProgress').textContent = `Last install (${res.targetVoice}) complete.`;
+      const clamped = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+      parts.push(`Downloading ${res.targetVoice || ''}: ${clamped}%`);
+      $('voiceDownloadProgress').textContent = `Installing ${res.targetVoice || 'voice pack'}: ${clamped}%...`;
+      barWrap?.classList.remove('hidden');
+      if (barFill) barFill.style.width = `${clamped}%`;
+    } else if (pct === 100 && res.targetVoice) {
+      $('voiceDownloadProgress').textContent = `Voice pack "${res.targetVoice}" installed.`;
+      barWrap?.classList.add('hidden');
+      if (voicePollTimer) {
+        clearInterval(voicePollTimer);
+        voicePollTimer = null;
+      }
     } else {
       $('voiceDownloadProgress').textContent = '';
+      barWrap?.classList.add('hidden');
     }
     $('voicePackStatus').textContent = parts.join(' • ');
     $('voicePackStatus').dataset.loadedPack = '1';
+    if (res.curVoice && document.activeElement !== $('voicePackLocaleSelect')) {
+      const sel = $('voicePackLocaleSelect');
+      if (sel && Array.from(sel.options).some((o) => o.value === res.curVoice)) {
+        sel.value = res.curVoice;
+      }
+    }
     if (showToastMsg) showToast('Voice status updated');
   } catch (err) {
     if (showToastMsg) showToast(`Voice status error: ${err.message}`, true);
   }
+}
+
+function startVoiceProgressPolling() {
+  if (voicePollTimer) clearInterval(voicePollTimer);
+  let ticks = 0;
+  voicePollTimer = setInterval(() => {
+    ticks++;
+    loadVoiceStatus(false);
+    if (ticks >= 40) {
+      clearInterval(voicePollTimer);
+      voicePollTimer = null;
+    }
+  }, 1500);
 }
 
 async function loadAlertSettings() {
@@ -1829,8 +1863,41 @@ function wireEvents() {
     }
   });
 
+  $('uploadVoiceZipBtn').addEventListener('click', () => $('voiceZipInput').click());
+  $('voiceZipInput').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const targetVoice = $('voicePackLocaleSelect').value || 'en_US';
+    if (!confirm(`Flash "${file.name}" as voice pack "${targetVoice}" to the robot over LAN?`)) return;
+    const btn = $('uploadVoiceZipBtn');
+    btn.disabled = true;
+    btn.textContent = 'Uploading...';
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      const dataBase64 = btoa(binary);
+      const res = await api('/api/voice/upload', 'POST', { targetVoice, dataBase64 });
+      showToast(`Flashing voice pack "${targetVoice}" (MD5 ${res.md5.slice(0, 8)}...)`);
+      $('voiceDownloadProgress').textContent = `Robot downloading ${file.name} over LAN...`;
+      $('voiceProgressBarWrap').classList.remove('hidden');
+      $('voiceProgressBar').style.width = '5%';
+      startVoiceProgressPolling();
+    } catch (err) {
+      showToast(`Voice upload failed: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Choose .zip & Flash';
+    }
+  });
+
   $('installVoicePackBtn').addEventListener('click', async () => {
-    const targetVoice = $('voicePackId').value.trim();
+    const targetVoice = $('voicePackId').value.trim() || $('voicePackLocaleSelect').value;
     const url = $('voicePackUrl').value.trim();
     const md5 = $('voicePackMd5').value.trim();
     if (!targetVoice || !url || !md5) {
@@ -1843,8 +1910,8 @@ function wireEvents() {
     try {
       await api('/api/voice/install', 'POST', { targetVoice, url, md5 });
       showToast(`Started installing voice pack "${targetVoice}"`);
-      $('voiceDownloadProgress').textContent = 'Download started — click Refresh to monitor progress.';
-      setTimeout(() => loadVoiceStatus(false), 1500);
+      $('voiceDownloadProgress').textContent = 'Download started...';
+      startVoiceProgressPolling();
     } catch (err) {
       showToast(`Voice install failed: ${err.message}`, true);
     } finally {
