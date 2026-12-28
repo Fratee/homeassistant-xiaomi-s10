@@ -612,11 +612,12 @@ class HaMqttBridge {
       }
     }
 
-    // 2. Lightweight live vector overlay (robot pose + segmented cleaning/navigation path)
+    // 2. Lightweight live vector overlay (robot pose + segmented cleaning/navigation path + battery)
     this.lastLivePath = Array.isArray(livePath) ? livePath : [];
     this.lastPose = latestPose;
     const lastPt = this.lastLivePath.length ? this.lastLivePath[this.lastLivePath.length - 1] : null;
-    const overlaySig = `${mapId}:${isCharging}:${!!state?.isActive}:${this.lastLivePath.length}:${lastPt?.x?.toFixed?.(2)}:${lastPt?.y?.toFixed?.(2)}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}`;
+    const batVal = Number.isFinite(Number(state?.battery)) ? Math.round(Number(state.battery)) : null;
+    const overlaySig = `${mapId}:${isCharging}:${!!state?.isActive}:${batVal}:${this.lastLivePath.length}:${lastPt?.x?.toFixed?.(2)}:${lastPt?.y?.toFixed?.(2)}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}`;
     if (force || (overlaySig !== this.lastOverlaySig && now - this.lastOverlayPublishMs >= 1800)) {
       this.lastOverlaySig = overlaySig;
       this.lastOverlayPublishMs = now;
@@ -626,6 +627,7 @@ class HaMqttBridge {
           latestPose,
           isCharging,
           isActive: !!state?.isActive,
+          battery: batVal,
         });
         this._pub('map/overlay', overlay, true);
       } catch (err) {

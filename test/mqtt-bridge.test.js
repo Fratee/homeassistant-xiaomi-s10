@@ -111,6 +111,17 @@ async function run() {
     ['Map (#1)', 'Map (#2)', 'Attic']
   );
 
+  // 4. Verify map/overlay carries live battery percentage and re-publishes on battery change
+  bridge.publishMapImage({ online: true, status: 4, battery: 87, map: { curMapId: 100 } }, [], null, true);
+  const ov1 = published.filter((p) => p.topic === `xiaomi_s10/${bridge.deviceSlug}/map/overlay`).pop();
+  assert.ok(ov1, 'Expected map/overlay publish');
+  assert.strictEqual(JSON.parse(ov1.payload).battery, 87);
+
+  bridge.lastOverlayPublishMs = 0;
+  bridge.publishMapImage({ online: true, status: 4, battery: 88, map: { curMapId: 100 } }, [], null, false);
+  const ov2 = published.filter((p) => p.topic === `xiaomi_s10/${bridge.deviceSlug}/map/overlay`).pop();
+  assert.strictEqual(JSON.parse(ov2.payload).battery, 88);
+
   console.log('ALL MQTT BRIDGE TESTS PASSED!');
 }
 

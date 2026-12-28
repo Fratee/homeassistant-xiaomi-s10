@@ -83,11 +83,22 @@ class XiaomiS10Card extends HTMLElement {
 
   _resolveEntities() {
     const states = this._hass?.states || {};
+    const reg = this._hass?.entities || {};
     const keys = Object.keys(states);
+
+    const isLive = (entityId) => {
+      const s = states[entityId]?.state;
+      return s !== undefined && s !== null && s !== 'unavailable' && s !== 'unknown';
+    };
 
     const findEntity = (explicit, domain, matchers) => {
       if (explicit && states[explicit]) return explicit;
       if (explicit) return explicit;
+      // Prefer live entities over stale/unavailable duplicates (e.g. old Xiaomi Cloud entities)
+      for (const m of matchers) {
+        const liveHit = keys.find((k) => k.startsWith(`${domain}.`) && k.includes(m) && isLive(k));
+        if (liveHit) return liveHit;
+      }
       for (const m of matchers) {
         const hit = keys.find((k) => k.startsWith(`${domain}.`) && k.includes(m));
         if (hit) return hit;
@@ -95,15 +106,73 @@ class XiaomiS10Card extends HTMLElement {
       return null;
     };
 
+    const vacuum = findEntity(this._config.entity, 'vacuum', ['xiaomi_robot_vacuum_s10', 'xiaomi_s10', 's10']);
+    const camera = findEntity(this._config.camera_entity, 'camera', ['xiaomi_robot_vacuum_s10_floorplan_map', 'floorplan_map', 's10_map']);
+    const meta = findEntity(this._config.meta_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_meta', 'map_metadata', 's10_map_meta']);
+    const overlay = findEntity(this._config.overlay_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_overlay', 'map_live_overlay', 's10_map_overlay']);
+    const alert = findEntity(this._config.alert_entity, 'binary_sensor', ['xiaomi_robot_vacuum_s10_needs_attention', 'needs_attention']);
+
+    // Resolve siblings on the exact same HA device (works regardless of custom device names or HA UI language)
+    const deviceId =
+      reg[vacuum]?.device_id ||
+      reg[overlay]?.device_id ||
+      reg[meta]?.device_id ||
+      reg[camera]?.device_id ||
+      null;
+    const deviceSensors = deviceId
+      ? keys.filter((k) => k.startsWith('sensor.') && reg[k]?.device_id === deviceId)
+      : [];
+
+    const vacSlug = vacuum ? vacuum.replace(/^vacuum\./, '') : '';
+
+    const resolveBatterySensor = () => {
+      if (this._config.battery_entity) return this._config.battery_entity;
+      // 1. Exact battery sensor belonging to the same HA device (language-agnostic via device_class)
+      const byDeviceLive = deviceSensors.find(
+        (k) => states[k]?.attributes?.device_class === 'battery' && isLive(k)
+      );
+      if (byDeviceLive) return byDeviceLive;
+      const byDeviceAny = deviceSensors.find(
+        (k) => states[k]?.attributes?.device_class === 'battery'
+      );
+      if (byDeviceAny) return byDeviceAny;
+      // 2. Prefix derived from vacuum entity ID + common English/Italian names
+      const matchers = [];
+      if (vacSlug) {
+        matchers.push(`${vacSlug}_battery`, `${vacSlug}_batteria`, `${vacSlug}_battery_level`);
+      }
+      matchers.push('xiaomi_robot_vacuum_s10_battery', 'xiaomi_robot_vacuum_s10_batteria', 's10_battery', 's10_batteria');
+      return findEntity(null, 'sensor', matchers);
+    };
+
+    const resolveDeviceSensor = (explicit, deviceMatchers, fallbackMatchers) => {
+      if (explicit) return explicit;
+      if (deviceSensors.length) {
+        for (const m of deviceMatchers) {
+          const hit = deviceSensors.find((k) => k.includes(m) && isLive(k));
+          if (hit) return hit;
+        }
+      }
+      return findEntity(null, 'sensor', fallbackMatchers);
+    };
+
     return {
-      vacuum: findEntity(this._config.entity, 'vacuum', ['xiaomi_robot_vacuum_s10', 'xiaomi_s10', 's10']),
-      camera: findEntity(this._config.camera_entity, 'camera', ['xiaomi_robot_vacuum_s10_floorplan_map', 'floorplan_map', 's10_map']),
-      meta: findEntity(this._config.meta_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_meta', 'map_metadata', 's10_map_meta']),
-      overlay: findEntity(this._config.overlay_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_overlay', 'map_live_overlay', 's10_map_overlay']),
-      alert: findEntity(this._config.alert_entity, 'binary_sensor', ['xiaomi_robot_vacuum_s10_needs_attention', 'needs_attention']),
-      batterySensor: findEntity(this._config.battery_entity, 'sensor', ['xiaomi_robot_vacuum_s10_battery', 's10_battery']),
-      statusSensor: findEntity(this._config.status_entity, 'sensor', ['xiaomi_robot_vacuum_s10_status']),
-      taskSensor: findEntity(this._config.task_entity, 'sensor', ['xiaomi_robot_vacuum_s10_active_task']),
+      vacuum,
+      camera,
+      meta,
+      overlay,
+      alert,
+      batterySensor: resolveBatterySensor(),
+      statusSensor: resolveDeviceSensor(
+        this._config.status_entity,
+        ['status', 'stato'],
+        [...(vacSlug ? [`${vacSlug}_status`] : []), 'xiaomi_robot_vacuum_s10_status']
+      ),
+      taskSensor: resolveDeviceSensor(
+        this._config.task_entity,
+        ['active_task', 'task'],
+        [...(vacSlug ? [`${vacSlug}_active_task`] : []), 'xiaomi_robot_vacuum_s10_active_task']
+      ),
     };
   }
 
@@ -981,12 +1050,25 @@ class XiaomiS10Card extends HTMLElement {
     if (vacState?.attributes?.fan_speed) subParts.push(vacState.attributes.fan_speed);
     $('subtitle').textContent = subParts.join(' • ');
 
+    const overlay = this._getOverlay(entities);
     const batSensorState = entities.batterySensor ? this._hass.states[entities.batterySensor]?.state : null;
-    const rawBat =
+    const batCandidates = [
       batSensorState !== null && batSensorState !== undefined && batSensorState !== 'unknown' && batSensorState !== 'unavailable'
         ? batSensorState
-        : vacState?.attributes?.battery_level;
-    const batNum = rawBat !== undefined && rawBat !== null && rawBat !== '' ? Number(rawBat) : NaN;
+        : null,
+      overlay?.battery,
+      vacState?.attributes?.battery_level,
+    ];
+    let batNum = NaN;
+    for (const c of batCandidates) {
+      if (c !== null && c !== undefined && c !== '') {
+        const n = Number(c);
+        if (Number.isFinite(n)) {
+          batNum = n;
+          break;
+        }
+      }
+    }
     const batPill = $('batPill');
     batPill.textContent = Number.isFinite(batNum) ? `${Math.round(batNum)}%` : '--%';
     const batClass = Number.isFinite(batNum) && batNum <= 15
@@ -1003,7 +1085,6 @@ class XiaomiS10Card extends HTMLElement {
 
     const camState = entities.camera ? this._hass.states[entities.camera] : null;
     const meta = this._getMeta(entities);
-    const overlay = this._getOverlay(entities);
     const imgEl = $('mapImg');
     const svgEl = $('mapSvg');
     const labelsLayer = $('labelsLayer');

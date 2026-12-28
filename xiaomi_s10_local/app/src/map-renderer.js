@@ -218,9 +218,23 @@ function getRenderGeometry(parsedMap) {
 
 // Build compact live SVG overlay payload (robot pose + downsampled segmented path)
 // Stays well under Home Assistant's 16 KB attribute limit (~5 KB max for 320 points).
-function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharging = false, isActive = false } = {}) {
+function buildLiveOverlay(
+  parsedMap,
+  { livePath = [], latestPose = null, isCharging = false, isActive = false, battery = null } = {}
+) {
+  const batteryVal =
+    battery !== null && battery !== undefined && Number.isFinite(Number(battery))
+      ? Math.round(Number(battery))
+      : null;
   if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
-    return { mapId: null, isCharging: !!isCharging, pose: null, path: [], updatedAt: Date.now() };
+    return {
+      mapId: null,
+      isCharging: !!isCharging,
+      battery: batteryVal,
+      pose: null,
+      path: [],
+      updatedAt: Date.now(),
+    };
   }
   const layout = computeCropLayout(parsedMap);
   const { head, worldToOut } = layout;
@@ -271,6 +285,7 @@ function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharg
   return {
     mapId: head.mapHeadId,
     isCharging: !!isCharging,
+    battery: batteryVal,
     pose,
     path,
     pointCount: srcTrail.length,
