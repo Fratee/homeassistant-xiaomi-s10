@@ -58,6 +58,10 @@ function switchTab(tabName) {
       }
     });
   }
+
+  if (target === 'settings' && !$('voicePackStatus').dataset.loadedPack) {
+    loadVoiceStatus(false);
+  }
 }
 
 function $(id) {
@@ -243,7 +247,7 @@ function renderState(s) {
       langSel.value = s.curLang;
     }
     if (!$('voicePackStatus').dataset.loadedPack) {
-      $('voicePackStatus').textContent = `Current language: ${s.curLang}`;
+      $('voicePackStatus').textContent = `Active Voice Pack: -- • System Language: ${s.curLang}`;
     }
   }
 
@@ -658,6 +662,31 @@ function renderHistory(data) {
       `;
     })
     .join('');
+}
+
+async function loadVoiceStatus(showToastMsg = false) {
+  try {
+    const res = await api('/api/voice/status');
+    const packLabel = res.curVoice || '--';
+    const langLabel = res.curLang || currentState?.curLang || '--';
+    const parts = [`Active Voice Pack: ${packLabel}`, `System Language: ${langLabel}`];
+    const downloading =
+      (res.downloadProgress !== null && res.downloadProgress !== undefined && res.downloadProgress > 0 && res.downloadProgress < 100) ||
+      (res.targetVoice && res.curVoice && res.targetVoice !== res.curVoice && res.downloadStatus > 0);
+    if (downloading) {
+      parts.push(`Downloading ${res.targetVoice || ''}: ${res.downloadProgress ?? 0}%`);
+      $('voiceDownloadProgress').textContent = `Downloading ${res.targetVoice || 'pack'}: ${res.downloadProgress ?? 0}% (status ${res.downloadStatus ?? '--'})`;
+    } else if (res.downloadProgress === 100 && res.targetVoice) {
+      $('voiceDownloadProgress').textContent = `Last install (${res.targetVoice}) complete.`;
+    } else {
+      $('voiceDownloadProgress').textContent = '';
+    }
+    $('voicePackStatus').textContent = parts.join(' • ');
+    $('voicePackStatus').dataset.loadedPack = '1';
+    if (showToastMsg) showToast('Voice status updated');
+  } catch (err) {
+    if (showToastMsg) showToast(`Voice status error: ${err.message}`, true);
+  }
 }
 
 async function loadAlertSettings() {
@@ -1787,35 +1816,14 @@ function wireEvents() {
   });
 
   // Voice language & custom voice pack controls
-  const refreshVoiceStatus = async (showToastMsg = false) => {
-    try {
-      const res = await api('/api/voice/status');
-      const parts = [];
-      if (res.curLang) parts.push(`Language: ${res.curLang}`);
-      if (res.curVoice) parts.push(`Active pack: ${res.curVoice}`);
-      if (res.targetVoice && res.targetVoice !== res.curVoice) parts.push(`Target: ${res.targetVoice}`);
-      if (res.downloadProgress !== null && res.downloadProgress !== undefined) {
-        parts.push(`Progress: ${res.downloadProgress}%`);
-      }
-      $('voicePackStatus').textContent = parts.length ? parts.join(' • ') : 'Voice status ready';
-      $('voicePackStatus').dataset.loadedPack = '1';
-      if (res.downloadProgress !== null && res.downloadProgress !== undefined) {
-        $('voiceDownloadProgress').textContent = `Download status: ${res.downloadStatus ?? '--'} (${res.downloadProgress}%)`;
-      }
-      if (showToastMsg) showToast('Voice status updated');
-    } catch (err) {
-      if (showToastMsg) showToast(`Voice status error: ${err.message}`, true);
-    }
-  };
-
-  $('refreshVoiceStatusBtn').addEventListener('click', () => refreshVoiceStatus(true));
+  $('refreshVoiceStatusBtn').addEventListener('click', () => loadVoiceStatus(true));
 
   $('saveVoiceLangBtn').addEventListener('click', async () => {
     const lang = $('voiceLangSelect').value;
     try {
       await api('/api/voice/language', 'POST', { lang });
-      showToast(`Voice language set to ${lang}`);
-      setTimeout(() => refreshVoiceStatus(false), 500);
+      showToast(`System language set to ${lang}`);
+      setTimeout(() => loadVoiceStatus(false), 500);
     } catch (err) {
       showToast(`Language change failed: ${err.message}`, true);
     }
@@ -1826,7 +1834,7 @@ function wireEvents() {
     const url = $('voicePackUrl').value.trim();
     const md5 = $('voicePackMd5').value.trim();
     if (!targetVoice || !url || !md5) {
-      showToast('Fill in Voice ID, Package URL, and MD5 checksum', true);
+      showToast('Fill in Voice Pack ID, Package URL, and MD5 checksum', true);
       return;
     }
     if (!confirm(`Download and install voice pack "${targetVoice}" onto the robot?`)) return;
@@ -1835,8 +1843,8 @@ function wireEvents() {
     try {
       await api('/api/voice/install', 'POST', { targetVoice, url, md5 });
       showToast(`Started installing voice pack "${targetVoice}"`);
-      $('voiceDownloadProgress').textContent = 'Download started — click Check Status to monitor progress.';
-      setTimeout(() => refreshVoiceStatus(false), 1500);
+      $('voiceDownloadProgress').textContent = 'Download started — click Refresh to monitor progress.';
+      setTimeout(() => loadVoiceStatus(false), 1500);
     } catch (err) {
       showToast(`Voice install failed: ${err.message}`, true);
     } finally {

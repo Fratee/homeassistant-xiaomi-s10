@@ -157,7 +157,10 @@ async function run() {
   assert.strictEqual(robot._lastCarpetAvoid, true);
 
   await robot.setLanguage('it');
-  assert.deepStrictEqual(propSets[2], [{ siid: 7, piid: 21, value: 'it' }]);
+  assert.deepStrictEqual(propSets[2], [{ siid: 7, piid: 21, value: 'it_IT' }]);
+
+  await robot.setLanguage('en_US');
+  assert.deepStrictEqual(propSets[3], [{ siid: 7, piid: 21, value: 'en_US' }]);
 
   const voiceStatus = await robot.getVoiceStatus();
   assert.strictEqual(voiceStatus.curVoice, 'en');

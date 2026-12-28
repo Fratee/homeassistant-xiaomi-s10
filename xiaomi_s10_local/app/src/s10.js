@@ -497,9 +497,26 @@ class S10Robot {
   }
 
   // Voice language & custom voice packs (P7.21 cur-lang, Service 14 language)
+  // IJAI firmware expects full POSIX locale codes (e.g. "en_US", "it_IT"); short 2-letter codes fall back to zh_CN
   setLanguage(lang) {
-    const clean = String(lang ?? '').trim();
-    if (!clean || clean.length > 32) throw new Error('Valid language code is required');
+    const LOCALE_ALIASES = {
+      en: 'en_US',
+      it: 'it_IT',
+      de: 'de_DE',
+      fr: 'fr_FR',
+      es: 'es_ES',
+      pt: 'pt_PT',
+      nl: 'nl_NL',
+      pl: 'pl_PL',
+      ru: 'ru_RU',
+      tr: 'tr_TR',
+      zh: 'zh_CN',
+      ja: 'ja_JP',
+      ko: 'ko_KR',
+    };
+    const raw = String(lang ?? '').trim();
+    if (!raw || raw.length > 32) throw new Error('Valid language code is required');
+    const clean = LOCALE_ALIASES[raw.toLowerCase()] || raw;
     return this.miio.setProperties([{ siid: 7, piid: 21, value: clean }]);
   }
 

@@ -702,7 +702,7 @@ function startServer() {
           return sendJson(res, 400, { ok: false, error: 'Select at least 2 distinct rooms to merge' });
         }
 
-        const result = await robot.mergeRooms(mapId, roomIds, body.lang || 'en');
+        const result = await robot.mergeRooms(mapId, roomIds, body.lang || latestState.curLang || 'en_US');
         const syncState = await maybeAutoResyncMap(mapId);
         broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'room_merge' });
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, roomIds, result, ...syncState });
@@ -730,7 +730,7 @@ function startServer() {
           return sendJson(res, 400, { ok: false, error: 'Split line is too short (draw across the room)' });
         }
 
-        const result = await robot.splitRoom(mapId, roomId, x1, y1, x2, y2, body.lang || 'en');
+        const result = await robot.splitRoom(mapId, roomId, x1, y1, x2, y2, body.lang || latestState.curLang || 'en_US');
         const syncState = await maybeAutoResyncMap(mapId);
         broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'room_split' });
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, roomId, result, ...syncState });
