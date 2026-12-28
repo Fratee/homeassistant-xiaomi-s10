@@ -37,6 +37,7 @@ class MapViewer {
     this.livePath = [];
     this.latestPose = null;
     this.selectedRooms = new Set();
+    this.roomLabelRects = [];
 
     // Interactive tools: 'rooms' | 'zone' | 'goto'
     this.tool = 'rooms';
@@ -346,6 +347,7 @@ class MapViewer {
     }
 
     // 6. Room labels
+    this.roomLabelRects = [];
     for (const room of this.map.rooms || []) {
       const p = this.worldToScreen(room.labelX ?? room.centroidX, room.labelY ?? room.centroidY);
       const isSelected = this.selectedRooms.has(room.id);
@@ -354,10 +356,13 @@ class MapViewer {
       ctx.font = '600 12px system-ui, sans-serif';
       const tw = ctx.measureText(text).width + 14;
       const th = 22;
+      const rx = p.x - tw / 2;
+      const ry = p.y - th / 2;
+      this.roomLabelRects.push({ roomId: room.id, x: rx, y: ry, w: tw, h: th });
       ctx.fillStyle = isSelected ? 'rgba(37, 99, 235, 0.92)' : 'rgba(15, 23, 42, 0.82)';
       ctx.strokeStyle = isSelected ? '#93c5fd' : 'rgba(148, 163, 184, 0.35)';
       ctx.lineWidth = 1;
-      this._roundRect(ctx, p.x - tw / 2, p.y - th / 2, tw, th, 999);
+      this._roundRect(ctx, rx, ry, tw, th, 999);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#f8fafc';
@@ -571,7 +576,7 @@ class MapViewer {
         return;
       }
 
-      if (this.dragStart && Math.hypot(sx - this.dragStart.sx, sy - this.dragStart.sy) > 5) {
+      if (this.dragStart && Math.hypot(sx - this.dragStart.sx, sy - this.dragStart.sy) > 8) {
         this.didMove = true;
       }
 
@@ -625,7 +630,20 @@ class MapViewer {
   }
 
   _handleRoomClick(sx, sy) {
-    if (!this.grid || !this.map) return;
+    if (!this.map) return;
+
+    // 1. Check room label pill hit-boxes first (topmost first, with 4px click/touch padding)
+    const pad = 4;
+    for (let i = this.roomLabelRects.length - 1; i >= 0; i--) {
+      const r = this.roomLabelRects[i];
+      if (sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad) {
+        this.callbacks.onRoomToggle?.(r.roomId);
+        return;
+      }
+    }
+
+    // 2. Fallback to pixel lookup in occupancy grid
+    if (!this.grid) return;
     const img = this.screenToImage(sx, sy);
     const ix = Math.floor(img.x);
     const iy = this.map.head.sizeY - 1 - Math.floor(img.y);
