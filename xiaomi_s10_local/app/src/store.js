@@ -13,6 +13,33 @@ const LOW_BATTERY_PCT = 15;
 const PAUSED_WARN_MS = 10 * 60 * 1000; // 10 minutes
 const OFFLINE_WARN_MS = 30 * 1000; // 30 seconds continuous offline
 
+const BLOCKED_WEBHOOK_HOSTS = new Set([
+  'supervisor',
+  'hassio',
+  '169.254.169.254',
+  'metadata.google.internal',
+  '0.0.0.0',
+]);
+
+function validateWebhookUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (_) {
+    throw new Error('Invalid webhook URL format');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Webhook URL must use http:// or https://');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (BLOCKED_WEBHOOK_HOSTS.has(host) || host.startsWith('169.254.')) {
+    throw new Error(`Blocked webhook host: ${host}`);
+  }
+  return parsed.toString();
+}
+
 function readJsonSafe(filePath, fallback) {
   try {
     if (!fs.existsSync(filePath)) return fallback;
@@ -116,7 +143,7 @@ class RobotStore {
 
   updateSettings(patch) {
     if (typeof patch.webhookUrl === 'string') {
-      this.settings.webhookUrl = patch.webhookUrl.trim();
+      this.settings.webhookUrl = validateWebhookUrl(patch.webhookUrl);
     }
     if (Number.isFinite(Number(patch.consumableWarnPct))) {
       this.settings.consumableWarnPct = Math.max(0, Math.min(50, Number(patch.consumableWarnPct)));
@@ -205,9 +232,12 @@ class RobotStore {
     const url = this.settings.webhookUrl;
     if (!url) return;
     try {
-      await fetch(url, {
+      const safeUrl = validateWebhookUrl(url);
+      if (!safeUrl) return;
+      await fetch(safeUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(5000) : undefined,
         body: JSON.stringify({
           source: 'xiaomi-s10-local',
           event,
@@ -512,6 +542,7 @@ class RobotStore {
 module.exports = {
   RobotStore,
   downsamplePath,
+  validateWebhookUrl,
   CONSUMABLE_WARN_PCT,
   LOW_BATTERY_PCT,
 };

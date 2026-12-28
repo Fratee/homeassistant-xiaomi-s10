@@ -370,29 +370,49 @@ function decodeAndParseMap(rawBuf, cryptoParams) {
   return parseRobotMap(protoBuf);
 }
 
-// Local map cache helpers
+// Local map cache helpers (strictly confined to data/maps/)
+const SAFE_MAP_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function sanitizeMapId(mapId) {
+  const idStr = String(mapId ?? '').trim();
+  if (!SAFE_MAP_ID_RE.test(idStr)) return null;
+  return idStr;
+}
+
 function getMapsDir(dataDir) {
-  const mapsDir = path.join(dataDir, 'maps');
-  const rawDir = path.join(mapsDir, 'raw');
+  const mapsDir = path.resolve(dataDir, 'maps');
+  const rawDir = path.resolve(mapsDir, 'raw');
   fs.mkdirSync(rawDir, { recursive: true });
   return { mapsDir, rawDir };
 }
 
 function saveCachedMap(dataDir, mapId, parsedMap, rawBuf = null) {
   const { mapsDir, rawDir } = getMapsDir(dataDir);
-  const idStr = String(mapId || parsedMap.head?.mapHeadId || 'current');
-  const jsonPath = path.join(mapsDir, `${idStr}.json`);
+  const idStr = sanitizeMapId(mapId || parsedMap.head?.mapHeadId || 'current');
+  if (!idStr) {
+    throw new Error('Invalid mapId: only alphanumeric, underscore, and hyphen characters are allowed');
+  }
+  const jsonPath = path.resolve(mapsDir, `${idStr}.json`);
+  if (!jsonPath.startsWith(mapsDir + path.sep)) {
+    throw new Error('Invalid map path');
+  }
   fs.writeFileSync(jsonPath, JSON.stringify(parsedMap), 'utf8');
   if (rawBuf) {
-    fs.writeFileSync(path.join(rawDir, `${idStr}.bin`), rawBuf);
+    const rawPath = path.resolve(rawDir, `${idStr}.bin`);
+    if (!rawPath.startsWith(rawDir + path.sep)) {
+      throw new Error('Invalid raw map path');
+    }
+    fs.writeFileSync(rawPath, rawBuf);
   }
   return jsonPath;
 }
 
 function loadCachedMap(dataDir, mapId) {
+  const idStr = sanitizeMapId(mapId);
+  if (!idStr) return null;
   const { mapsDir } = getMapsDir(dataDir);
-  const idStr = String(mapId);
-  const jsonPath = path.join(mapsDir, `${idStr}.json`);
+  const jsonPath = path.resolve(mapsDir, `${idStr}.json`);
+  if (!jsonPath.startsWith(mapsDir + path.sep)) return null;
   if (!fs.existsSync(jsonPath)) return null;
   return JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 }
@@ -419,5 +439,6 @@ module.exports = {
   saveCachedMap,
   loadCachedMap,
   listCachedMaps,
+  sanitizeMapId,
   isEncryptKeyTypeHexModel,
 };

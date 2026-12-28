@@ -11,6 +11,7 @@ const {
   saveCachedMap,
   loadCachedMap,
   listCachedMaps,
+  sanitizeMapId,
 } = require('./map-parser');
 const {
   XiaomiCloudClient,
@@ -61,9 +62,43 @@ function readBody(req, maxBytes = 4 * 1024 * 1024) {
   });
 }
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
+
+// Home Assistant Supervisor Ingress proxy & loopback addresses
+const INGRESS_ALLOWED_IPS = new Set([
+  '172.30.32.2',
+  '::ffff:172.30.32.2',
+  '127.0.0.1',
+  '::ffff:127.0.0.1',
+  '::1',
+]);
+
+function isAllowedIngressClient(req) {
+  const remote = req.socket?.remoteAddress || '';
+  return INGRESS_ALLOWED_IPS.has(remote);
+}
+
+function redactSecrets(obj) {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map(redactSecrets);
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (/^(token|ssecurity|servicetoken|passtoken|password)$/i.test(k)) {
+      out[k] = '[REDACTED]';
+    } else {
+      out[k] = redactSecrets(v);
+    }
+  }
+  return out;
+}
+
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
@@ -73,19 +108,20 @@ function sendJson(res, statusCode, payload) {
 function serveStatic(req, res, pathname) {
   const cleanPath = pathname === '/' ? '/index.html' : pathname;
   const resolved = path.resolve(PUBLIC_DIR, '.' + cleanPath);
-  if (!resolved.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
+  if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, SECURITY_HEADERS);
     res.end('Forbidden');
     return;
   }
   fs.readFile(resolved, (err, content) => {
     if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
     }
     const ext = path.extname(resolved).toLowerCase();
     res.writeHead(200, {
+      ...SECURITY_HEADERS,
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
     });
@@ -301,6 +337,14 @@ function startServer() {
   const pathTimer = setInterval(pollLivePath, 2000);
 
   const server = http.createServer(async (req, res) => {
+    // In Home Assistant OS add-on mode, restrict HTTP to HA Ingress proxy & loopback
+    // so other LAN devices cannot bypass Home Assistant authentication on port 3000.
+    if (cfg.isHaAddon && process.env.ALLOW_DIRECT_HTTP !== 'true' && !isAllowedIngressClient(req)) {
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: Access via Home Assistant Ingress only.');
+      return;
+    }
+
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const { pathname } = url;
 
@@ -382,15 +426,15 @@ function startServer() {
       // Live rendered PNG floorplan (same image published to HA MQTT Camera)
       if (req.method === 'GET' && pathname === '/api/map/image.png') {
         const reqMapId = url.searchParams.get('mapId');
+        if (reqMapId && !sanitizeMapId(reqMapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid mapId' });
+        }
         const cachedIds = listCachedMaps(cfg.dataDir);
         const mapId = reqMapId || (latestState.map?.curMapId ? String(latestState.map.curMapId) : cachedIds[0]);
         const map = mapId ? loadCachedMap(cfg.dataDir, mapId) : null;
-        const pngBuf = renderMapPng(map, {
-          livePath,
-          latestPose,
-          isCharging: latestState.status === 4,
-        });
+        const pngBuf = renderMapPng(map);
         res.writeHead(200, {
+          ...SECURITY_HEADERS,
           'Content-Type': 'image/png',
           'Content-Length': pngBuf.length,
           'Cache-Control': 'no-store',
@@ -402,6 +446,9 @@ function startServer() {
       // Cached floorplan map data + live LAN path
       if (req.method === 'GET' && pathname === '/api/map/data') {
         const reqMapId = url.searchParams.get('mapId');
+        if (reqMapId && !sanitizeMapId(reqMapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid mapId' });
+        }
         const cachedIds = listCachedMaps(cfg.dataDir);
         const mapId = reqMapId || (latestState.map?.curMapId ? String(latestState.map.curMapId) : cachedIds[0]);
         if (!mapId) {
@@ -409,12 +456,12 @@ function startServer() {
         }
         const map = loadCachedMap(cfg.dataDir, mapId);
         if (!map) {
-          return sendJson(res, 200, { ok: true, cached: false, mapId: Number(mapId), cachedIds, livePath, latestPose });
+          return sendJson(res, 200, { ok: true, cached: false, mapId: Number(mapId) || mapId, cachedIds, livePath, latestPose });
         }
         return sendJson(res, 200, {
           ok: true,
           cached: true,
-          mapId: Number(mapId),
+          mapId: Number(mapId) || mapId,
           map,
           cachedIds,
           livePath,
@@ -427,6 +474,9 @@ function startServer() {
         const body = await readBody(req, 6 * 1024 * 1024);
         if (!body.dataBase64) {
           return sendJson(res, 400, { ok: false, error: 'Missing dataBase64 payload' });
+        }
+        if (body.mapId !== undefined && body.mapId !== null && !sanitizeMapId(body.mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid mapId' });
         }
         const rawBuf = Buffer.from(body.dataBase64, 'base64');
         const cryptoParams = await robot.getMapCryptoParams();
@@ -489,8 +539,12 @@ function startServer() {
 
       if (req.method === 'POST' && pathname === '/api/alerts/settings') {
         const patch = await readBody(req);
-        const settings = store.updateSettings(patch);
-        return sendJson(res, 200, { ok: true, settings });
+        try {
+          const settings = store.updateSettings(patch);
+          return sendJson(res, 200, { ok: true, settings });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/alerts/test') {
@@ -865,7 +919,7 @@ function startServer() {
         return sendJson(res, 200, { ok: true, type, result });
       }
 
-      // Raw MIoT inspector
+      // Raw MIoT inspector (secrets redacted in response)
       if (req.method === 'POST' && pathname === '/api/raw') {
         const { type, siid, piid, aiid, value, inArgs, method, params } = await readBody(req);
         let result;
@@ -882,7 +936,7 @@ function startServer() {
         } else {
           return sendJson(res, 400, { ok: false, error: `Unknown raw request type: ${type}` });
         }
-        return sendJson(res, 200, { ok: true, result });
+        return sendJson(res, 200, { ok: true, result: redactSecrets(result) });
       }
 
       // Downloadable Home Assistant Lovelace Card JS
@@ -945,4 +999,4 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer };
+module.exports = { startServer, redactSecrets, isAllowedIngressClient };

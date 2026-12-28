@@ -294,8 +294,8 @@ async function loadMapsAndRooms() {
       mapList.innerHTML = data.maps
         .map(
           (m) => `
-          <button class="pill-btn ${m.cur ? 'active' : ''}" data-map-id="${m.id}">
-            ${m.name || `Map ${m.id}`}${m.cur ? ' (Active)' : ''}${m.cached ? ' • Cached' : ''}
+          <button class="pill-btn ${m.cur ? 'active' : ''}" data-map-id="${escapeHtml(m.id)}">
+            ${escapeHtml(m.name || `Map ${m.id}`)}${m.cur ? ' (Active)' : ''}${m.cached ? ' • Cached' : ''}
           </button>`
         )
         .join('');
@@ -309,8 +309,8 @@ async function loadMapsAndRooms() {
       roomList.innerHTML = data.rooms
         .map(
           (r) => `
-          <button class="pill-btn" data-room-id="${r.id}">
-            ${r.name || `Room ${r.id}`} <span class="muted">#${r.id}</span>
+          <button class="pill-btn" data-room-id="${escapeHtml(r.id)}">
+            ${escapeHtml(r.name || `Room ${r.id}`)} <span class="muted">#${escapeHtml(r.id)}</span>
           </button>`
         )
         .join('');
@@ -320,7 +320,7 @@ async function loadMapsAndRooms() {
       await loadFloorplan(data.curMapId);
     }
   } catch (err) {
-    $('mapList').innerHTML = `<span class="muted">Could not load maps: ${err.message}</span>`;
+    $('mapList').innerHTML = `<span class="muted">Could not load maps: ${escapeHtml(err.message)}</span>`;
     $('roomList').innerHTML = '';
   }
 }

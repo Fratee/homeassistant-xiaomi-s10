@@ -1,5 +1,5 @@
 name: Xiaomi Robot Vacuum S10 Local
-version: "1.4.6"
+version: "1.5.0"
 slug: xiaomi_s10_local
 description: Local LAN control, interactive floorplan map, cleaning history, alerts, and MQTT Auto-Discovery for Xiaomi Robot Vacuum S10 (ijai.vacuum.v17)
 arch:
@@ -21,7 +21,7 @@ services:
 map:
   - homeassistant_config:rw
 options:
-  robot_ip: "192.168.1.102"
+  robot_ip: ""
   robot_token: ""
   robot_model: "ijai.vacuum.v17"
   poll_interval_ms: 4000

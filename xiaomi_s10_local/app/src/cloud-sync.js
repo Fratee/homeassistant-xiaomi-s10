@@ -807,7 +807,10 @@ function loadCloudSession(dataDir) {
 
 function saveCloudSession(dataDir, session) {
   const p = getSessionPath(dataDir);
-  fs.writeFileSync(p, JSON.stringify(session, null, 2), 'utf8');
+  fs.writeFileSync(p, JSON.stringify(session, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.chmodSync(p, 0o600);
+  } catch (_) {}
   return p;
 }
 
