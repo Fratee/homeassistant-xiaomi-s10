@@ -77,6 +77,51 @@
         </div>
       </section>
 
+      <!-- Cleaning Mode & Power Presets -->
+      <section class="card">
+        <h2>Cleaning Mode &amp; Power</h2>
+        <div class="grid-3">
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Mode</div>
+            <div class="segmented" data-setting="mode">
+              <button data-value="0">Sweep</button>
+              <button data-value="1">Sweep &amp; Mop</button>
+              <button data-value="2">Mop</button>
+            </div>
+          </div>
+
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Suction</div>
+            <div class="segmented" data-setting="suction">
+              <button data-value="0">Silent</button>
+              <button data-value="1">Standard</button>
+              <button data-value="2">Medium</button>
+              <button data-value="3">Turbo</button>
+            </div>
+          </div>
+
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Water Flow</div>
+            <div class="segmented" data-setting="waterLevel">
+              <button data-value="0">Low</button>
+              <button data-value="1">Medium</button>
+              <button data-value="2">High</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="quick-toggles">
+          <label class="toggle-row">
+            <span>Double Clean (2x pass)</span>
+            <input type="checkbox" id="repeatToggle" />
+          </label>
+          <label class="toggle-row">
+            <span>Carpet Boost</span>
+            <input type="checkbox" id="carpetToggle" />
+          </label>
+        </div>
+      </section>
+
       <!-- Interactive Floorplan Map Card -->
       <section class="card map-card">
         <div class="card-header-row map-header">
@@ -141,51 +186,6 @@
           <div class="room-list" id="roomList">
             <span class="muted small">Loading rooms...</span>
           </div>
-        </div>
-      </section>
-
-      <!-- Cleaning Mode & Power Presets -->
-      <section class="card">
-        <h2>Cleaning Mode &amp; Power</h2>
-        <div class="grid-3">
-          <div class="control-group" style="margin-bottom: 0;">
-            <div class="label">Mode</div>
-            <div class="segmented" data-setting="mode">
-              <button data-value="0">Sweep</button>
-              <button data-value="1">Sweep &amp; Mop</button>
-              <button data-value="2">Mop</button>
-            </div>
-          </div>
-
-          <div class="control-group" style="margin-bottom: 0;">
-            <div class="label">Suction</div>
-            <div class="segmented" data-setting="suction">
-              <button data-value="0">Silent</button>
-              <button data-value="1">Standard</button>
-              <button data-value="2">Medium</button>
-              <button data-value="3">Turbo</button>
-            </div>
-          </div>
-
-          <div class="control-group" style="margin-bottom: 0;">
-            <div class="label">Water Flow</div>
-            <div class="segmented" data-setting="waterLevel">
-              <button data-value="0">Low</button>
-              <button data-value="1">Medium</button>
-              <button data-value="2">High</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="quick-toggles">
-          <label class="toggle-row">
-            <span>Double Clean (2x pass)</span>
-            <input type="checkbox" id="repeatToggle" />
-          </label>
-          <label class="toggle-row">
-            <span>Carpet Boost</span>
-            <input type="checkbox" id="carpetToggle" />
-          </label>
         </div>
       </section>
     </main>
