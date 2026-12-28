@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Xiaomi S10 Local Control</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="container">
@@ -17,6 +17,9 @@
         </div>
       </div>
       <div class="topbar-right">
+        <button class="btn btn-ghost btn-sm alerts-pill" id="alertsJumpBtn" title="Jump to Notifications & Alerts">
+          Alerts <span class="count-pill hidden" id="alertsCountPill">0</span>
+        </button>
         <span class="badge badge-muted" id="connBadge">Connecting</span>
         <button class="btn btn-ghost btn-sm" id="refreshBtn" title="Refresh state now">Refresh</button>
       </div>
@@ -84,6 +87,7 @@
           <button data-tool="goto">Click Go-To</button>
         </div>
         <div class="map-toolbar-right">
+          <button class="btn btn-ghost btn-sm hidden" id="clearReplayBtn">Clear Replay</button>
           <span class="mono muted" id="mapCoords">--</span>
           <button class="btn btn-ghost btn-sm" id="fitMapBtn">Fit View</button>
         </div>
@@ -222,6 +226,65 @@
       <section class="card">
         <h2>Consumables</h2>
         <div class="consumables-list" id="consumablesList"></div>
+      </section>
+    </div>
+
+    <!-- Notifications & Alerts + Cleaning History -->
+    <div class="grid-2">
+      <section class="card" id="alertsCard">
+        <div class="card-header-row">
+          <div>
+            <h2>Alerts &amp; Notifications</h2>
+            <div class="meta" id="alertsMeta">Monitoring faults, battery, consumables &amp; LAN</div>
+          </div>
+          <div class="action-row compact" style="margin-top: 0;">
+            <button class="btn btn-ghost btn-sm" id="ackAllAlertsBtn">Mark All Read</button>
+            <button class="btn btn-ghost btn-sm" id="clearAlertsBtn">Clear</button>
+          </div>
+        </div>
+
+        <div class="alert-controls">
+          <label class="toggle-row" style="flex: 1;">
+            <span>Browser Push Notifications</span>
+            <input type="checkbox" id="browserPushToggle" />
+          </label>
+          <button class="btn btn-ghost btn-sm" id="testAlertBtn">Test</button>
+        </div>
+
+        <div class="alerts-list" id="alertsList">
+          <div class="muted small">No alerts yet.</div>
+        </div>
+
+        <details class="sub-details">
+          <summary>Home Assistant Webhook (Optional)</summary>
+          <div class="webhook-row">
+            <input type="text" id="webhookUrlInput" placeholder="http://homeassistant.local:8123/api/webhook/s10" />
+            <button class="btn btn-secondary btn-sm" id="saveWebhookBtn">Save</button>
+          </div>
+          <p class="muted small" style="margin: 6px 0 0;">
+            POSTs JSON alerts &amp; cleaning summaries automatically whenever issues occur or cleaning finishes.
+          </p>
+        </details>
+      </section>
+
+      <section class="card" id="historyCard">
+        <div class="card-header-row">
+          <div>
+            <h2>Cleaning History</h2>
+            <div class="meta" id="historyMeta">Stored locally in data/history.json</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="clearHistoryBtn">Clear</button>
+        </div>
+
+        <div class="history-summary" id="historySummary">
+          <div class="mini-stat"><span class="label">Runs</span><strong id="histRuns">0</strong></div>
+          <div class="mini-stat"><span class="label">Total Area</span><strong id="histArea">0 m&sup2;</strong></div>
+          <div class="mini-stat"><span class="label">Total Time</span><strong id="histTime">0 min</strong></div>
+        </div>
+
+        <div class="history-list" id="historyList">
+          <div class="muted small">No cleaning runs recorded yet. Start a clean and it will appear here automatically.</div>
+        </div>
       </section>
     </div>
 
@@ -396,7 +459,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/map.js"></script>
-  <script src="/app.js"></script>
+  <script src="map.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

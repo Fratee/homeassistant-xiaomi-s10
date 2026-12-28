@@ -35,7 +35,9 @@ class MapViewer {
     this.grid = null;
     this.offscreen = null;
     this.livePath = [];
+    this.replayPath = null;
     this.latestPose = null;
+    this.isCharging = false;
     this.selectedRooms = new Set();
     this.roomLabelRects = [];
 
@@ -119,6 +121,19 @@ class MapViewer {
     if (latestPose) this.latestPose = latestPose;
     else if (this.livePath.length > 0) this.latestPose = this.livePath[this.livePath.length - 1];
     this.render();
+  }
+
+  setReplayPath(points) {
+    this.replayPath = Array.isArray(points) && points.length > 1 ? points : null;
+    this.render();
+  }
+
+  setCharging(isCharging) {
+    const next = !!isCharging;
+    if (this.isCharging !== next) {
+      this.isCharging = next;
+      this.render();
+    }
   }
 
   // Coordinate conversions matching ijai_coordinate_transforms.py & image_parser.py (bottom-up Y)
@@ -309,9 +324,19 @@ class MapViewer {
       this._drawPath(this.map.historyPath, 'rgba(148, 163, 184, 0.45)', 1.5);
     }
 
-    // 4. Live LAN path from A10.12 (bright cyan)
-    if (this.livePath.length > 1) {
-      this._drawPath(this.livePath, '#38bdf8', 2.2);
+    // 4. Live LAN path from A10.12 or replayed historical path (color-coded: cleaning vs navigating)
+    const isReplay = this.replayPath && this.replayPath.length > 1;
+    const activeTrail = isReplay ? this.replayPath : this.livePath;
+    if (activeTrail && activeTrail.length > 1) {
+      const cleanColor = isReplay ? '#c084fc' : '#38bdf8';
+      const navColor = 'rgba(251, 191, 36, 0.8)';
+      this._drawSegmentedPath(activeTrail, {
+        cleanColor,
+        navColor,
+        cleanWidth: isReplay ? 2.4 : 2.3,
+        navWidth: 1.8,
+      });
+      this._drawPathLegend(cw, ch, cleanColor, navColor, isReplay);
     }
 
     // 5. Drawn cleaning zones
@@ -372,22 +397,30 @@ class MapViewer {
       ctx.restore();
     }
 
-    // 7. Charger dock icon
+    // 7. Charger dock icon (minimal vector)
     if (this.map.charger) {
       const c = this.worldToScreen(this.map.charger.x, this.map.charger.y);
       ctx.save();
+      ctx.translate(c.x, c.y);
+      // Clean dark badge with crisp green ring
       ctx.beginPath();
-      ctx.arc(c.x, c.y, 9, 0, Math.PI * 2);
-      ctx.fillStyle = '#22c55e';
+      ctx.arc(0, 0, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
       ctx.fill();
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.75;
       ctx.stroke();
-      ctx.fillStyle = '#052e16';
-      ctx.font = 'bold 11px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('⚡', c.x, c.y + 0.5);
+      // Minimal monochrome vector bolt
+      ctx.beginPath();
+      ctx.moveTo(1.2, -5.0);
+      ctx.lineTo(-3.2, 0.5);
+      ctx.lineTo(0.2, 0.5);
+      ctx.lineTo(-1.2, 5.0);
+      ctx.lineTo(3.2, -0.5);
+      ctx.lineTo(-0.2, -0.5);
+      ctx.closePath();
+      ctx.fillStyle = '#34d399';
+      ctx.fill();
       ctx.restore();
     }
 
@@ -410,23 +443,25 @@ class MapViewer {
       ctx.restore();
     }
 
-    // 9. Live Robot Marker with Heading Arrow
-    if (this.latestPose) {
-      const r = this.worldToScreen(this.latestPose.x, this.latestPose.y);
-      const phi = this.latestPose.phi || 0;
+    // 9. Live Robot Marker with Heading Arrow (snap to charger when charging)
+    const displayPose =
+      this.isCharging && this.map.charger ? this.map.charger : this.latestPose;
+    if (displayPose) {
+      const r = this.worldToScreen(displayPose.x, displayPose.y);
+      const phi = displayPose.phi || 0;
       ctx.save();
       ctx.translate(r.x, r.y);
-      // Outer halo
+      // Outer halo (green tint while charging, blue otherwise)
       ctx.beginPath();
-      ctx.arc(0, 0, 13, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(59, 130, 246, 0.28)';
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fillStyle = this.isCharging ? 'rgba(34, 197, 94, 0.32)' : 'rgba(59, 130, 246, 0.28)';
       ctx.fill();
       // Robot body
       ctx.beginPath();
       ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
       ctx.fillStyle = '#3b82f6';
       ctx.fill();
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = this.isCharging ? '#4ade80' : '#ffffff';
       ctx.lineWidth = 2;
       ctx.stroke();
       // Heading arrow (Y inverted on canvas -> -phi)
@@ -470,17 +505,107 @@ class MapViewer {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.beginPath();
-    let started = false;
+    let prev = null;
     for (const pt of points) {
       const p = this.worldToScreen(pt.x, pt.y);
-      if (!started || pt.update === 0) {
+      const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+      if (!prev || jumped) {
         ctx.moveTo(p.x, p.y);
-        started = true;
       } else {
         ctx.lineTo(p.x, p.y);
       }
+      prev = pt;
     }
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw path segmented by robot action: update === 1 (active cleaning) vs update === 0 (navigating/transit)
+  _drawSegmentedPath(points, { cleanColor, navColor, cleanWidth = 2.3, navWidth = 1.8 }) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    let segCleaning = null;
+    let prev = null;
+
+    const flush = () => {
+      if (segCleaning === null) return;
+      ctx.stroke();
+      segCleaning = null;
+    };
+
+    for (const pt of points) {
+      const isClean = pt.update !== 0;
+      const p = this.worldToScreen(pt.x, pt.y);
+      const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+
+      if (!prev || jumped) {
+        flush();
+        prev = pt;
+        continue;
+      }
+
+      if (segCleaning !== isClean) {
+        flush();
+        segCleaning = isClean;
+        ctx.beginPath();
+        ctx.strokeStyle = isClean ? cleanColor : navColor;
+        ctx.lineWidth = isClean ? cleanWidth : navWidth;
+        ctx.setLineDash(isClean ? [] : [5, 4]);
+        const prevScreen = this.worldToScreen(prev.x, prev.y);
+        ctx.moveTo(prevScreen.x, prevScreen.y);
+      }
+      ctx.lineTo(p.x, p.y);
+      prev = pt;
+    }
+
+    flush();
+    ctx.restore();
+  }
+
+  _drawPathLegend(cw, ch, cleanColor, navColor, isReplay) {
+    const ctx = this.ctx;
+    const x = 12;
+    const y = ch - 34;
+    const w = isReplay ? 216 : 196;
+    const h = 24;
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    this._roundRect(ctx, x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    const midY = y + h / 2;
+
+    // Cleaning swatch
+    ctx.strokeStyle = cleanColor;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x + 10, midY);
+    ctx.lineTo(x + 26, midY);
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(isReplay ? 'Replay Clean' : 'Cleaning', x + 32, midY + 0.5);
+
+    // Navigating swatch
+    const navX = isReplay ? x + 114 : x + 94;
+    ctx.strokeStyle = navColor;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(navX, midY);
+    ctx.lineTo(navX + 16, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('Navigating', navX + 22, midY + 0.5);
     ctx.restore();
   }
 

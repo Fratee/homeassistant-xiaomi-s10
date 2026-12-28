@@ -19,6 +19,9 @@ const {
   clearCloudSession,
   syncMapsFromCloud,
 } = require('./cloud-sync');
+const { RobotStore } = require('./store');
+const { renderMapPng } = require('./map-renderer');
+const { HaMqttBridge } = require('./mqtt-bridge');
 
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 
@@ -132,6 +135,40 @@ function startServer() {
     }
   }
 
+  let mqttBridge = null;
+
+  const store = new RobotStore({
+    dataDir: cfg.dataDir,
+    webhookUrl: cfg.webhookUrl || '',
+    onNotification: (note) => {
+      broadcast('notification', { note, summary: store.getNotifications({ limit: 50 }) });
+      mqttBridge?.publishAlertsAndHistory();
+    },
+    onHistoryChange: () => {
+      broadcast('history', store.getHistory({ limit: 50 }));
+      mqttBridge?.publishAlertsAndHistory();
+    },
+  });
+
+  mqttBridge = new HaMqttBridge({
+    cfg,
+    robot,
+    store,
+    getCachedMap: (mapId) => loadCachedMap(cfg.dataDir, mapId),
+    onActionDone: () => setTimeout(pollRobot, 400),
+    onSyncMap: async () => {
+      const session = loadCloudSession(cfg.dataDir);
+      if (!session || !session.serviceToken) return;
+      const cloud = new XiaomiCloudClient(session);
+      const res = await syncMapsFromCloud({ robot, dataDir: cfg.dataDir, cloudClient: cloud });
+      if (res.synced.length > 0) {
+        broadcast('map_updated', { synced: res.synced });
+        mqttBridge?.publishState(latestState, livePath, latestPose, true);
+      }
+    },
+  });
+  mqttBridge.start().catch((err) => console.error('MQTT startup error:', err.message));
+
   async function pollRobot() {
     if (pollInFlight) return latestState;
     pollInFlight = true;
@@ -162,10 +199,40 @@ function startServer() {
         latestPose = null;
         broadcast('path', { curMapId: state.map?.curMapId, points: livePath, latestPose, reset: true });
       }
+      // Snap robot pose to charger when docked & charging (status === 4)
+      if (state.status === 4 && state.map?.curMapId) {
+        const cached = loadCachedMap(cfg.dataDir, state.map.curMapId);
+        if (cached?.charger) {
+          const changed =
+            !latestPose ||
+            latestPose.x !== cached.charger.x ||
+            latestPose.y !== cached.charger.y;
+          latestPose = { ...cached.charger };
+          if (changed) {
+            broadcast('path', { curMapId: state.map.curMapId, points: livePath, latestPose });
+          }
+        }
+      }
       wasActive = !!state.isActive;
 
       latestState = { ...state, info: deviceInfo };
+      store.processState(latestState, livePath);
+      const active = store.activeSession;
+      if (active) {
+        let taskLabel = active.trigger === 'full' ? 'Full Clean' : active.sweepTypeText || 'Cleaning';
+        if (active.trigger === 'rooms' && active.triggerMeta?.roomNames?.length) {
+          taskLabel = `Rooms: ${active.triggerMeta.roomNames.join(', ')}`;
+        } else if (active.trigger === 'zone') {
+          taskLabel = `Zone Clean (${active.triggerMeta?.zoneCount || 1})`;
+        } else if (active.trigger === 'goto') {
+          taskLabel = 'Go-To Spot Clean';
+        }
+        latestState.activeTask = taskLabel;
+      } else {
+        latestState.activeTask = null;
+      }
       broadcast('state', latestState);
+      mqttBridge?.publishState(latestState, livePath, latestPose, false);
       return latestState;
     } catch (err) {
       latestState = {
@@ -175,7 +242,9 @@ function startServer() {
         error: err.message,
         info: deviceInfo,
       };
+      store.processState(latestState, livePath);
       broadcast('state', latestState);
+      mqttBridge?.publishState(latestState, livePath, latestPose, false);
       return latestState;
     } finally {
       pollInFlight = false;
@@ -204,6 +273,7 @@ function startServer() {
           points: livePath,
           latestPose,
         });
+        mqttBridge?.publishMapImage(latestState, livePath, latestPose, false);
       }
     } catch (_) {
       // ignore transient path read error
@@ -237,6 +307,8 @@ function startServer() {
             latestPose,
           })}\n\n`
         );
+        res.write(`event: notifications\ndata: ${JSON.stringify(store.getNotifications({ limit: 50 }))}\n\n`);
+        res.write(`event: history\ndata: ${JSON.stringify(store.getHistory({ limit: 50 }))}\n\n`);
         sseClients.add(res);
         req.on('close', () => sseClients.delete(res));
         return;
@@ -249,7 +321,7 @@ function startServer() {
         return sendJson(res, 200, { ok: true, state });
       }
 
-      // Saved maps & rooms from robot over LAN
+      // Saved maps & rooms (prefer real Protobuf room names from cached map, fallback to LAN A10.13)
       if (req.method === 'GET' && pathname === '/api/maps') {
         const maps = await robot.getMapList();
         const reqMapId = url.searchParams.get('mapId');
@@ -257,11 +329,26 @@ function startServer() {
         const targetMapId = reqMapId ? Number(reqMapId) : activeMap?.id ?? latestState?.map?.curMapId;
         const roomData = targetMapId ? await robot.getRoomList(targetMapId) : { mapId: null, rooms: [] };
         const cachedIds = listCachedMaps(cfg.dataDir);
+        const cachedMap = targetMapId ? loadCachedMap(cfg.dataDir, targetMapId) : null;
+
+        let rooms = roomData.rooms || [];
+        if (cachedMap?.rooms?.length) {
+          const byId = new Map();
+          for (const r of cachedMap.rooms) {
+            byId.set(Number(r.id), { id: Number(r.id), name: r.name });
+          }
+          for (const lr of rooms) {
+            const id = Number(lr.id);
+            if (!byId.has(id)) byId.set(id, { id, name: lr.name });
+          }
+          rooms = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+        }
+
         return sendJson(res, 200, {
           ok: true,
           maps: maps.map((m) => ({ ...m, cached: cachedIds.includes(String(m.id)) })),
           curMapId: roomData.mapId,
-          rooms: roomData.rooms,
+          rooms,
           cachedIds,
         });
       }
@@ -276,6 +363,26 @@ function startServer() {
         latestPose = null;
         setTimeout(pollRobot, 500);
         return sendJson(res, 200, { ok: true, result });
+      }
+
+      // Live rendered PNG floorplan (same image published to HA MQTT Camera)
+      if (req.method === 'GET' && pathname === '/api/map/image.png') {
+        const reqMapId = url.searchParams.get('mapId');
+        const cachedIds = listCachedMaps(cfg.dataDir);
+        const mapId = reqMapId || (latestState.map?.curMapId ? String(latestState.map.curMapId) : cachedIds[0]);
+        const map = mapId ? loadCachedMap(cfg.dataDir, mapId) : null;
+        const pngBuf = renderMapPng(map, {
+          livePath,
+          latestPose,
+          isCharging: latestState.status === 4,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': pngBuf.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(pngBuf);
+        return;
       }
 
       // Cached floorplan map data + live LAN path
@@ -316,12 +423,80 @@ function startServer() {
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, map: parsed });
       }
 
+      // Cleaning History API
+      if (req.method === 'GET' && pathname === '/api/history') {
+        const limit = parseInt(url.searchParams.get('limit') || '50', 10);
+        return sendJson(res, 200, { ok: true, ...store.getHistory({ limit }) });
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/history/')) {
+        const id = pathname.slice('/api/history/'.length);
+        const record = store.getHistoryRecord(id);
+        if (!record) return sendJson(res, 404, { ok: false, error: 'History record not found' });
+        return sendJson(res, 200, { ok: true, record });
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/history/')) {
+        const id = pathname.slice('/api/history/'.length);
+        const deleted = store.deleteHistoryRecord(id);
+        return sendJson(res, deleted ? 200 : 404, { ok: deleted });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/history') {
+        store.clearHistory();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // Notifications & Attention Alerts API (HA-ready)
+      if (req.method === 'GET' && pathname === '/api/notifications') {
+        const unreadOnly = url.searchParams.get('unread') === '1';
+        const limit = parseInt(url.searchParams.get('limit') || '50', 10);
+        return sendJson(res, 200, { ok: true, ...store.getNotifications({ unreadOnly, limit }) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/notifications/ack') {
+        const { id = null } = await readBody(req);
+        const acknowledged = store.acknowledgeNotification(id);
+        const summary = store.getNotifications({ limit: 50 });
+        broadcast('notifications', summary);
+        return sendJson(res, 200, { ok: true, acknowledged, ...summary });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/notifications') {
+        store.clearNotifications();
+        const summary = store.getNotifications({ limit: 50 });
+        broadcast('notifications', summary);
+        return sendJson(res, 200, { ok: true, ...summary });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/alerts/settings') {
+        return sendJson(res, 200, { ok: true, settings: store.getSettings() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/alerts/settings') {
+        const patch = await readBody(req);
+        const settings = store.updateSettings(patch);
+        return sendJson(res, 200, { ok: true, settings });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/alerts/test') {
+        const note = store.emitAlert({
+          key: null,
+          severity: 'info',
+          category: 'system',
+          title: 'Test Alert',
+          message: 'Notifications are active and ready for Home Assistant webhooks.',
+        });
+        return sendJson(res, 200, { ok: true, note });
+      }
+
       // Zone clean from canvas drag
       if (req.method === 'POST' && pathname === '/api/map/zone') {
         const { zones } = await readBody(req);
         if (!Array.isArray(zones) || zones.length === 0) {
           return sendJson(res, 400, { ok: false, error: 'Draw at least one zone rectangle' });
         }
+        store.noteCommandTrigger('zone', { zoneCount: zones.length });
         const result = await robot.startZoneClean(zones);
         setTimeout(pollRobot, 400);
         return sendJson(res, 200, { ok: true, result });
@@ -333,6 +508,7 @@ function startServer() {
         if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) {
           return sendJson(res, 400, { ok: false, error: 'Valid numeric x and y coordinates required' });
         }
+        store.noteCommandTrigger('goto', { x: Number(x), y: Number(y) });
         const result = await robot.startPointClean(Number(x), Number(y));
         setTimeout(pollRobot, 400);
         return sendJson(res, 200, { ok: true, result });
@@ -592,6 +768,7 @@ function startServer() {
         let result;
         switch (action) {
           case 'start':
+            store.noteCommandTrigger('full');
             result = await robot.startClean();
             break;
           case 'stop':
@@ -599,12 +776,15 @@ function startServer() {
             result = await robot.stopOrPause();
             break;
           case 'sweep':
+            store.noteCommandTrigger('sweep');
             result = await robot.startSweepOnly();
             break;
           case 'sweep_mop':
+            store.noteCommandTrigger('sweep_mop');
             result = await robot.startSweepAndMop();
             break;
           case 'mop':
+            store.noteCommandTrigger('mop');
             result = await robot.startMopOnly();
             break;
           case 'dock':
@@ -626,6 +806,13 @@ function startServer() {
         if (!roomIds || (Array.isArray(roomIds) && roomIds.length === 0)) {
           return sendJson(res, 400, { ok: false, error: 'Select at least one room ID' });
         }
+        // Resolve human room names from cached map for cleaner history entries
+        const cachedMap = latestState.map?.curMapId ? loadCachedMap(cfg.dataDir, latestState.map.curMapId) : null;
+        const roomNames = (Array.isArray(roomIds) ? roomIds : [roomIds]).map((id) => {
+          const found = cachedMap?.rooms?.find((r) => Number(r.id) === Number(id));
+          return found ? found.name : `Room #${id}`;
+        });
+        store.noteCommandTrigger('rooms', { roomIds, roomNames });
         const result = await robot.cleanRooms(roomIds, { mode, oper });
         setTimeout(pollRobot, 400);
         return sendJson(res, 200, { ok: true, result });
@@ -713,6 +900,7 @@ function startServer() {
   const shutdown = () => {
     clearInterval(pollTimer);
     clearInterval(pathTimer);
+    mqttBridge?.stop();
     for (const res of sseClients) res.end();
     server.close(() => process.exit(0));
   };

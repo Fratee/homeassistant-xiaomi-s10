@@ -860,12 +860,14 @@ async function syncMapsFromCloud({ robot, dataDir, cloudClient, mapIds = null })
       }
 
       const parsed = decodeAndParseMap(rawBuf, cryptoParams);
+      // Only use LAN room names as fallback when Protobuf room name is missing or generic
       try {
         const lanRooms = await robot.getRoomList(mapId);
         if (lanRooms.rooms?.length) {
           for (const lr of lanRooms.rooms) {
             const match = parsed.rooms.find((r) => r.id === Number(lr.id));
-            if (match && lr.name) match.name = lr.name;
+            const isGeneric = !match?.name || /^Room \d+$/i.test(match.name);
+            if (match && isGeneric && lr.name) match.name = lr.name;
           }
         }
       } catch (_) {}

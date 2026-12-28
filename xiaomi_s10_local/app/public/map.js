@@ -1,0 +1,784 @@
+// Interactive HTML5 Canvas Floorplan Renderer for Xiaomi S10 (ijai.vacuum.v17)
+
+const ROOM_PALETTE = [
+  [59, 130, 246],   // blue
+  [16, 185, 129],   // emerald
+  [168, 85, 247],   // purple
+  [245, 158, 11],   // amber
+  [236, 72, 153],   // pink
+  [6, 182, 212],    // cyan
+  [132, 204, 22],   // lime
+  [249, 115, 22],   // orange
+  [99, 102, 241],   // indigo
+  [20, 184, 166],   // teal
+];
+
+function rleDecode(rle, expectedLen) {
+  const out = new Uint8Array(expectedLen);
+  let offset = 0;
+  for (let i = 0; i < rle.length; i += 2) {
+    const val = rle[i];
+    const count = rle[i + 1];
+    out.fill(val, offset, offset + count);
+    offset += count;
+  }
+  return out;
+}
+
+class MapViewer {
+  constructor(canvas, callbacks = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.callbacks = callbacks;
+
+    this.map = null;
+    this.grid = null;
+    this.offscreen = null;
+    this.livePath = [];
+    this.replayPath = null;
+    this.latestPose = null;
+    this.isCharging = false;
+    this.selectedRooms = new Set();
+    this.roomLabelRects = [];
+
+    // Interactive tools: 'rooms' | 'zone' | 'goto'
+    this.tool = 'rooms';
+    this.zones = []; // [{ x1, y1, x2, y2 }] in world coordinates
+    this.draftZone = null;
+    this.gotoPin = null; // { x, y } in world coordinates
+
+    // Pan & Zoom state (screen CSS pixels)
+    this.scale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    // Pointer interaction state
+    this.pointers = new Map();
+    this.isPanning = false;
+    this.isDrawingZone = false;
+    this.dragStart = null;
+    this.didMove = false;
+    this.lastPinchDist = null;
+
+    this._bindEvents();
+    this.resize();
+  }
+
+  setTool(tool) {
+    this.tool = tool;
+    this.draftZone = null;
+    this.canvas.style.cursor = tool === 'rooms' ? 'pointer' : 'crosshair';
+    this.render();
+  }
+
+  setSelectedRooms(roomSet) {
+    this.selectedRooms = new Set(roomSet);
+    if (this.map) {
+      this._rebuildOffscreen();
+      this.render();
+    }
+  }
+
+  clearZones() {
+    this.zones = [];
+    this.draftZone = null;
+    this.callbacks.onZonesChange?.(this.zones);
+    this.render();
+  }
+
+  clearGoto() {
+    this.gotoPin = null;
+    this.callbacks.onGotoChange?.(null);
+    this.render();
+  }
+
+  setMapData(map, livePath = [], latestPose = null) {
+    this.map = map;
+    this.livePath = Array.isArray(livePath) ? livePath : [];
+    this.latestPose = latestPose || map?.currentPose || null;
+    this.zones = [];
+    this.draftZone = null;
+    this.gotoPin = null;
+    this.callbacks.onZonesChange?.(this.zones);
+    this.callbacks.onGotoChange?.(null);
+
+    if (!map || !map.head || !map.gridRle) {
+      this.grid = null;
+      this.offscreen = null;
+      this.render();
+      return;
+    }
+
+    const { sizeX, sizeY } = map.head;
+    this.grid = rleDecode(map.gridRle, sizeX * sizeY);
+    this._rebuildOffscreen();
+    this.fitToView();
+    this.render();
+  }
+
+  setLivePath(points, latestPose = null) {
+    this.livePath = Array.isArray(points) ? points : [];
+    if (latestPose) this.latestPose = latestPose;
+    else if (this.livePath.length > 0) this.latestPose = this.livePath[this.livePath.length - 1];
+    this.render();
+  }
+
+  setReplayPath(points) {
+    this.replayPath = Array.isArray(points) && points.length > 1 ? points : null;
+    this.render();
+  }
+
+  setCharging(isCharging) {
+    const next = !!isCharging;
+    if (this.isCharging !== next) {
+      this.isCharging = next;
+      this.render();
+    }
+  }
+
+  // Coordinate conversions matching ijai_coordinate_transforms.py & image_parser.py (bottom-up Y)
+  worldToImage(wx, wy) {
+    const h = this.map.head;
+    const spanX = h.maxX - h.minX || 1;
+    const spanY = h.maxY - h.minY || 1;
+    const ix = ((wx - h.minX) * h.sizeX) / spanX;
+    const iy = ((wy - h.minY) * h.sizeY) / spanY;
+    // Canvas image Y is flipped (top = sizeY - 1)
+    return { x: ix, y: h.sizeY - 1 - iy };
+  }
+
+  imageToWorld(imgX, canvasImgY) {
+    const h = this.map.head;
+    const spanX = h.maxX - h.minX || 1;
+    const spanY = h.maxY - h.minY || 1;
+    const iy = h.sizeY - 1 - canvasImgY;
+    return {
+      x: (imgX * spanX) / h.sizeX + h.minX,
+      y: (iy * spanY) / h.sizeY + h.minY,
+    };
+  }
+
+  screenToImage(sx, sy) {
+    return {
+      x: (sx - this.offsetX) / this.scale,
+      y: (sy - this.offsetY) / this.scale,
+    };
+  }
+
+  imageToScreen(ix, iy) {
+    return {
+      x: ix * this.scale + this.offsetX,
+      y: iy * this.scale + this.offsetY,
+    };
+  }
+
+  worldToScreen(wx, wy) {
+    const img = this.worldToImage(wx, wy);
+    return this.imageToScreen(img.x, img.y);
+  }
+
+  screenToWorld(sx, sy) {
+    const img = this.screenToImage(sx, sy);
+    return this.imageToWorld(img.x, img.y);
+  }
+
+  _rebuildOffscreen() {
+    if (!this.map || !this.grid) return;
+    const { sizeX: w, sizeY: h } = this.map.head;
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext('2d');
+    const imgData = octx.createImageData(w, h);
+    const data = imgData.data;
+
+    let minX = w, minY = h, maxX = 0, maxY = 0;
+
+    for (let iy = 0; iy < h; iy++) {
+      const cy = h - 1 - iy;
+      const srcRow = iy * w;
+      const dstRow = cy * w * 4;
+      for (let ix = 0; ix < w; ix++) {
+        const px = this.grid[srcRow + ix];
+        if (px === 0x00) continue; // Outside = transparent
+
+        if (ix < minX) minX = ix;
+        if (ix > maxX) maxX = ix;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        let r = 45, g = 58, b = 78, a = 235;
+        if (px === 0xff) {
+          // Wall
+          r = 148; g = 163; b = 184; a = 255;
+        } else if (px === 0xf7) {
+          // Obstacle
+          r = 245; g = 158; b = 11; a = 255;
+        } else if (px === 0xfd || px === 0xfc) {
+          // Carpet
+          r = 99; g = 102; b = 241; a = 180;
+        } else if (px === 0x01 || px === 0x02 || px === 0xfe) {
+          // Scanned / unassigned floor
+          r = 45; g = 60; b = 82; a = 230;
+        } else if (px >= 10 && px <= 109) {
+          const roomId = px >= 60 ? px - 50 : px;
+          const base = ROOM_PALETTE[roomId % ROOM_PALETTE.length];
+          const isSelected = this.selectedRooms.has(roomId);
+          r = base[0];
+          g = base[1];
+          b = base[2];
+          a = isSelected ? 215 : 105;
+        }
+
+        const idx = dstRow + ix * 4;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = a;
+      }
+    }
+
+    octx.putImageData(imgData, 0, 0);
+    this.offscreen = off;
+    this.contentBounds =
+      maxX >= minX && maxY >= minY
+        ? { minX, minY, maxX, maxY }
+        : { minX: 0, minY: 0, maxX: w, maxY: h };
+  }
+
+  fitToView() {
+    if (!this.map || !this.contentBounds) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const cw = rect.width || 600;
+    const ch = rect.height || 420;
+    const b = this.contentBounds;
+    const bw = Math.max(10, b.maxX - b.minX + 12);
+    const bh = Math.max(10, b.maxY - b.minY + 12);
+    const pad = 28;
+    this.scale = Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh);
+    this.scale = Math.max(0.5, Math.min(20, this.scale));
+    const cx = (b.minX + b.maxX) / 2;
+    const cy = (b.minY + b.maxY) / 2;
+    this.offsetX = cw / 2 - cx * this.scale;
+    this.offsetY = ch / 2 - cy * this.scale;
+    this.render();
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    this.render();
+  }
+
+  render() {
+    const rect = this.canvas.getBoundingClientRect();
+    const cw = rect.width;
+    const ch = rect.height;
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (!this.map || !this.offscreen) return;
+
+    // 1. Draw cached pixel floorplan (crisp pixelated edges)
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      this.offscreen,
+      this.offsetX,
+      this.offsetY,
+      this.offscreen.width * this.scale,
+      this.offscreen.height * this.scale
+    );
+    ctx.restore();
+
+    // 2. Virtual walls, No-Go, No-Mop areas
+    for (const area of this.map.noGoAreas || []) {
+      this._drawPolygon(area, 'rgba(239, 68, 68, 0.22)', 'rgba(239, 68, 68, 0.85)');
+    }
+    for (const area of this.map.noMopAreas || []) {
+      this._drawPolygon(area, 'rgba(6, 182, 212, 0.18)', 'rgba(6, 182, 212, 0.8)');
+    }
+    for (const wall of this.map.virtualWalls || []) {
+      const p1 = this.worldToScreen(wall.x1, wall.y1);
+      const p2 = this.worldToScreen(wall.x2, wall.y2);
+      ctx.save();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Saved history path (subtle)
+    if (this.map.historyPath && this.map.historyPath.length > 1 && this.livePath.length === 0) {
+      this._drawPath(this.map.historyPath, 'rgba(148, 163, 184, 0.45)', 1.5);
+    }
+
+    // 4. Live LAN path from A10.12 or replayed historical path (color-coded: cleaning vs navigating)
+    const isReplay = this.replayPath && this.replayPath.length > 1;
+    const activeTrail = isReplay ? this.replayPath : this.livePath;
+    if (activeTrail && activeTrail.length > 1) {
+      const cleanColor = isReplay ? '#c084fc' : '#38bdf8';
+      const navColor = 'rgba(251, 191, 36, 0.8)';
+      this._drawSegmentedPath(activeTrail, {
+        cleanColor,
+        navColor,
+        cleanWidth: isReplay ? 2.4 : 2.3,
+        navWidth: 1.8,
+      });
+      this._drawPathLegend(cw, ch, cleanColor, navColor, isReplay);
+    }
+
+    // 5. Drawn cleaning zones
+    const allZones = this.draftZone ? [...this.zones, this.draftZone] : this.zones;
+    for (let i = 0; i < allZones.length; i++) {
+      const z = allZones[i];
+      const p1 = this.worldToScreen(z.x1, z.y1);
+      const p2 = this.worldToScreen(z.x2, z.y2);
+      const rx = Math.min(p1.x, p2.x);
+      const ry = Math.min(p1.y, p2.y);
+      const rw = Math.abs(p2.x - p1.x);
+      const rh = Math.abs(p2.y - p1.y);
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.22)';
+      ctx.strokeStyle = '#60a5fa';
+      ctx.lineWidth = 2;
+      ctx.setLineDash(z === this.draftZone ? [5, 4] : []);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      const wm = Math.abs(z.x2 - z.x1).toFixed(1);
+      const hm = Math.abs(z.y2 - z.y1).toFixed(1);
+      ctx.setLineDash([]);
+      ctx.font = '600 11px system-ui, sans-serif';
+      const label = `Zone ${i + 1} (${wm}m × ${hm}m)`;
+      const tw = ctx.measureText(label).width + 10;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(rx, Math.max(4, ry - 20), tw, 18);
+      ctx.fillStyle = '#bfdbfe';
+      ctx.fillText(label, rx + 5, Math.max(16, ry - 7));
+      ctx.restore();
+    }
+
+    // 6. Room labels
+    this.roomLabelRects = [];
+    for (const room of this.map.rooms || []) {
+      const p = this.worldToScreen(room.labelX ?? room.centroidX, room.labelY ?? room.centroidY);
+      const isSelected = this.selectedRooms.has(room.id);
+      const text = isSelected ? `✓ ${room.name}` : room.name;
+      ctx.save();
+      ctx.font = '600 12px system-ui, sans-serif';
+      const tw = ctx.measureText(text).width + 14;
+      const th = 22;
+      const rx = p.x - tw / 2;
+      const ry = p.y - th / 2;
+      this.roomLabelRects.push({ roomId: room.id, x: rx, y: ry, w: tw, h: th });
+      ctx.fillStyle = isSelected ? 'rgba(37, 99, 235, 0.92)' : 'rgba(15, 23, 42, 0.82)';
+      ctx.strokeStyle = isSelected ? '#93c5fd' : 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1;
+      this._roundRect(ctx, rx, ry, tw, th, 999);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, p.x, p.y + 0.5);
+      ctx.restore();
+    }
+
+    // 7. Charger dock icon (minimal vector)
+    if (this.map.charger) {
+      const c = this.worldToScreen(this.map.charger.x, this.map.charger.y);
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      // Clean dark badge with crisp green ring
+      ctx.beginPath();
+      ctx.arc(0, 0, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.75;
+      ctx.stroke();
+      // Minimal monochrome vector bolt
+      ctx.beginPath();
+      ctx.moveTo(1.2, -5.0);
+      ctx.lineTo(-3.2, 0.5);
+      ctx.lineTo(0.2, 0.5);
+      ctx.lineTo(-1.2, 5.0);
+      ctx.lineTo(3.2, -0.5);
+      ctx.lineTo(-0.2, -0.5);
+      ctx.closePath();
+      ctx.fillStyle = '#34d399';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 8. Go-To Pin
+    const pin = this.gotoPin || this.map.gotoPoint;
+    if (pin) {
+      const p = this.worldToScreen(pin.x, pin.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 9. Live Robot Marker with Heading Arrow (snap to charger when charging)
+    const displayPose =
+      this.isCharging && this.map.charger ? this.map.charger : this.latestPose;
+    if (displayPose) {
+      const r = this.worldToScreen(displayPose.x, displayPose.y);
+      const phi = displayPose.phi || 0;
+      ctx.save();
+      ctx.translate(r.x, r.y);
+      // Outer halo (green tint while charging, blue otherwise)
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fillStyle = this.isCharging ? 'rgba(34, 197, 94, 0.32)' : 'rgba(59, 130, 246, 0.28)';
+      ctx.fill();
+      // Robot body
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#3b82f6';
+      ctx.fill();
+      ctx.strokeStyle = this.isCharging ? '#4ade80' : '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Heading arrow (Y inverted on canvas -> -phi)
+      ctx.rotate(-phi);
+      ctx.beginPath();
+      ctx.moveTo(6, 0);
+      ctx.lineTo(-2, -3.5);
+      ctx.lineTo(-2, 3.5);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _drawPolygon(pts, fill, stroke) {
+    if (!pts || pts.length < 3) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    const p0 = this.worldToScreen(pts[0].x, pts[0].y);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const pi = this.worldToScreen(pts[i].x, pts[i].y);
+      ctx.lineTo(pi.x, pi.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawPath(points, color, lineWidth) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    let prev = null;
+    for (const pt of points) {
+      const p = this.worldToScreen(pt.x, pt.y);
+      const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+      if (!prev || jumped) {
+        ctx.moveTo(p.x, p.y);
+      } else {
+        ctx.lineTo(p.x, p.y);
+      }
+      prev = pt;
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw path segmented by robot action: update === 1 (active cleaning) vs update === 0 (navigating/transit)
+  _drawSegmentedPath(points, { cleanColor, navColor, cleanWidth = 2.3, navWidth = 1.8 }) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    let segCleaning = null;
+    let prev = null;
+
+    const flush = () => {
+      if (segCleaning === null) return;
+      ctx.stroke();
+      segCleaning = null;
+    };
+
+    for (const pt of points) {
+      const isClean = pt.update !== 0;
+      const p = this.worldToScreen(pt.x, pt.y);
+      const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+
+      if (!prev || jumped) {
+        flush();
+        prev = pt;
+        continue;
+      }
+
+      if (segCleaning !== isClean) {
+        flush();
+        segCleaning = isClean;
+        ctx.beginPath();
+        ctx.strokeStyle = isClean ? cleanColor : navColor;
+        ctx.lineWidth = isClean ? cleanWidth : navWidth;
+        ctx.setLineDash(isClean ? [] : [5, 4]);
+        const prevScreen = this.worldToScreen(prev.x, prev.y);
+        ctx.moveTo(prevScreen.x, prevScreen.y);
+      }
+      ctx.lineTo(p.x, p.y);
+      prev = pt;
+    }
+
+    flush();
+    ctx.restore();
+  }
+
+  _drawPathLegend(cw, ch, cleanColor, navColor, isReplay) {
+    const ctx = this.ctx;
+    const x = 12;
+    const y = ch - 34;
+    const w = isReplay ? 216 : 196;
+    const h = 24;
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    this._roundRect(ctx, x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    const midY = y + h / 2;
+
+    // Cleaning swatch
+    ctx.strokeStyle = cleanColor;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x + 10, midY);
+    ctx.lineTo(x + 26, midY);
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(isReplay ? 'Replay Clean' : 'Cleaning', x + 32, midY + 0.5);
+
+    // Navigating swatch
+    const navX = isReplay ? x + 114 : x + 94;
+    ctx.strokeStyle = navColor;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(navX, midY);
+    ctx.lineTo(navX + 16, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('Navigating', navX + 22, midY + 0.5);
+    ctx.restore();
+  }
+
+  _roundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  _bindEvents() {
+    window.addEventListener('resize', () => this.resize());
+
+    // Wheel zoom centered at cursor
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.map) return;
+        e.preventDefault();
+        const rect = this.canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const before = this.screenToImage(sx, sy);
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        this.scale = Math.max(0.5, Math.min(25, this.scale * factor));
+        this.offsetX = sx - before.x * this.scale;
+        this.offsetY = sy - before.y * this.scale;
+        this.render();
+      },
+      { passive: false }
+    );
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (!this.map) return;
+      this.canvas.setPointerCapture(e.pointerId);
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      this.pointers.set(e.pointerId, { sx, sy });
+
+      if (this.pointers.size === 2) {
+        // Pinch zoom start
+        this.isPanning = false;
+        this.isDrawingZone = false;
+        this.draftZone = null;
+        const [a, b] = Array.from(this.pointers.values());
+        this.lastPinchDist = Math.hypot(a.sx - b.sx, a.sy - b.sy);
+        return;
+      }
+
+      this.dragStart = { sx, sy, offsetX: this.offsetX, offsetY: this.offsetY };
+      this.didMove = false;
+
+      if (this.tool === 'zone' && e.button === 0 && !e.shiftKey) {
+        this.isDrawingZone = true;
+        const w = this.screenToWorld(sx, sy);
+        this.draftZone = { x1: w.x, y1: w.y, x2: w.x, y2: w.y };
+      } else {
+        this.isPanning = true;
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (!this.map) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      // Update coordinate readout on hover
+      const hoverWorld = this.screenToWorld(sx, sy);
+      this.callbacks.onHover?.(hoverWorld);
+
+      if (!this.pointers.has(e.pointerId)) return;
+      this.pointers.set(e.pointerId, { sx, sy });
+
+      if (this.pointers.size === 2) {
+        const [a, b] = Array.from(this.pointers.values());
+        const dist = Math.hypot(a.sx - b.sx, a.sy - b.sy);
+        if (this.lastPinchDist) {
+          const midX = (a.sx + b.sx) / 2;
+          const midY = (a.sy + b.sy) / 2;
+          const before = this.screenToImage(midX, midY);
+          this.scale = Math.max(0.5, Math.min(25, this.scale * (dist / this.lastPinchDist)));
+          this.offsetX = midX - before.x * this.scale;
+          this.offsetY = midY - before.y * this.scale;
+          this.render();
+        }
+        this.lastPinchDist = dist;
+        return;
+      }
+
+      if (this.dragStart && Math.hypot(sx - this.dragStart.sx, sy - this.dragStart.sy) > 8) {
+        this.didMove = true;
+      }
+
+      if (this.isDrawingZone && this.draftZone) {
+        const w = this.screenToWorld(sx, sy);
+        this.draftZone.x2 = w.x;
+        this.draftZone.y2 = w.y;
+        this.render();
+      } else if (this.isPanning && this.dragStart) {
+        this.offsetX = this.dragStart.offsetX + (sx - this.dragStart.sx);
+        this.offsetY = this.dragStart.offsetY + (sy - this.dragStart.sy);
+        this.render();
+      }
+    });
+
+    const endPointer = (e) => {
+      if (!this.pointers.has(e.pointerId)) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      this.pointers.delete(e.pointerId);
+      if (this.pointers.size < 2) this.lastPinchDist = null;
+
+      if (this.isDrawingZone && this.draftZone) {
+        const z = this.draftZone;
+        this.draftZone = null;
+        this.isDrawingZone = false;
+        if (Math.abs(z.x2 - z.x1) > 0.15 && Math.abs(z.y2 - z.y1) > 0.15) {
+          this.zones.push(z);
+          this.callbacks.onZonesChange?.(this.zones);
+        }
+        this.render();
+        return;
+      }
+
+      this.isPanning = false;
+      if (!this.didMove && this.map) {
+        if (this.tool === 'rooms') {
+          this._handleRoomClick(sx, sy);
+        } else if (this.tool === 'goto') {
+          const w = this.screenToWorld(sx, sy);
+          this.gotoPin = { x: w.x, y: w.y };
+          this.callbacks.onGotoChange?.(this.gotoPin);
+          this.render();
+        }
+      }
+    };
+
+    this.canvas.addEventListener('pointerup', endPointer);
+    this.canvas.addEventListener('pointercancel', endPointer);
+  }
+
+  _handleRoomClick(sx, sy) {
+    if (!this.map) return;
+
+    // 1. Check room label pill hit-boxes first (topmost first, with 4px click/touch padding)
+    const pad = 4;
+    for (let i = this.roomLabelRects.length - 1; i >= 0; i--) {
+      const r = this.roomLabelRects[i];
+      if (sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad) {
+        this.callbacks.onRoomToggle?.(r.roomId);
+        return;
+      }
+    }
+
+    // 2. Fallback to pixel lookup in occupancy grid
+    if (!this.grid) return;
+    const img = this.screenToImage(sx, sy);
+    const ix = Math.floor(img.x);
+    const iy = this.map.head.sizeY - 1 - Math.floor(img.y);
+    if (ix < 0 || iy < 0 || ix >= this.map.head.sizeX || iy >= this.map.head.sizeY) return;
+    const px = this.grid[iy * this.map.head.sizeX + ix];
+    if (px >= 10 && px <= 109) {
+      const roomId = px >= 60 ? px - 50 : px;
+      this.callbacks.onRoomToggle?.(roomId);
+    }
+  }
+}
+
+window.MapViewer = MapViewer;

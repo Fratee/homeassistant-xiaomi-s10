@@ -1,8 +1,27 @@
-# Xiaomi Robot Vacuum S10 (`ijai.vacuum.v17`) — Local Control & Map App
+# Xiaomi Robot Vacuum S10 (`ijai.vacuum.v17`) — Local Control, Map & Home Assistant Add-on
 
-Local Node.js control server and interactive floorplan web app that talks directly to your Xiaomi S10 over LAN using the Xiaomi MiIO UDP protocol (port `54321`).
+Local Node.js control server, interactive floorplan web app, cleaning history, attention alerts, and **Home Assistant Add-on (Ingress + MQTT Auto-Discovery + Live Map Camera)** that talks directly to your Xiaomi S10 over LAN using the Xiaomi MiIO UDP protocol (port `54321`).
 
-## Configuration
+## Install as a Home Assistant Add-on (HAOS / Supervised)
+
+### Option A: Via GitHub Add-on Repository URL
+1. Push this repository to GitHub (make sure `npm run sync-addon` has been run so `xiaomi_s10_local/app/` is up to date).
+2. In Home Assistant go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories** and paste your GitHub repository URL.
+3. Install **Xiaomi Robot Vacuum S10 Local**, set `robot_ip` and `robot_token` in the Configuration tab (leave MQTT fields blank to auto-connect to HA's **Mosquitto broker**), and start it.
+4. Click **Xiaomi S10** in your Home Assistant sidebar!
+
+### Option B: Local Add-on Copy
+Copy the `xiaomi_s10_local/` folder directly into `/addons/xiaomi_s10_local/` on your Home Assistant host (e.g. via Samba/SSH), reload the Add-on Store, and install **Xiaomi Robot Vacuum S10 Local**.
+
+### Entities Auto-Discovered in Home Assistant
+- `vacuum.xiaomi_robot_vacuum_s10` (controls + fan speed + `vacuum.send_command`)
+- `camera.xiaomi_robot_vacuum_s10_floorplan_map` (live rendered floorplan PNG with rooms, charger, robot marker & color-coded cleaning/navigation trail)
+- `binary_sensor.xiaomi_robot_vacuum_s10_needs_attention` (`ON` on faults, low battery, low consumables, removed tank, or offline)
+- `sensor.*` (battery, status, active task, area, time, consumables, last alert, lifetime runs & area)
+- `select.*` (mode, suction, water flow, mop pattern) & `switch.*` (double clean, carpet boost)
+- `button.xiaomi_robot_vacuum_s10_clean_<room>` (one button per room on your active map!)
+
+## Standalone PC Usage
 
 Reads `robot.md` (or `.env` / environment variables):
 

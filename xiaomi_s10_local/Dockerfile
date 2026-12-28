@@ -1,0 +1,20 @@
+ARG BUILD_FROM
+FROM $BUILD_FROM
+
+RUN apk add --no-cache nodejs npm
+
+WORKDIR /app
+
+COPY app/package.json app/package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY app/src ./src
+COPY app/public ./public
+COPY run.sh /run.sh
+RUN chmod a+x /run.sh
+
+ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV DATA_DIR=/data
+
+CMD [ "/run.sh" ]

@@ -1,0 +1,20 @@
+{
+  "name": "xiaomi-s10-local",
+  "version": "1.1.0",
+  "description": "Local-only Node.js control server and interactive map web app for Xiaomi Robot Vacuum S10 (ijai.vacuum.v17)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "probe": "node src/probe.js",
+    "sync-map": "node src/cloud-sync.js",
+    "sync-addon": "node scripts/sync-addon.js",
+    "test": "node test/map-parser.test.js && node test/store.test.js && node test/map-renderer.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "mqtt": "^5.18.1",
+    "protobufjs": "^7.5.4"
+  }
+}

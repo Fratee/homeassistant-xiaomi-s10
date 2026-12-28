@@ -20,13 +20,17 @@ function showToast(msg, isError = false) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
 }
 
+function apiUrl(p) {
+  return String(p || '').replace(/^\/+/, '');
+}
+
 async function api(path, method = 'GET', body = null) {
   const opts = { method, headers: {} };
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(path, opts);
+  const res = await fetch(apiUrl(path), opts);
   const data = await res.json();
   if (!res.ok || data.ok === false) {
     const err = new Error(data.error || `HTTP ${res.status}`);
@@ -38,6 +42,32 @@ async function api(path, method = 'GET', body = null) {
 
 function pad2(n) {
   return String(n ?? 0).padStart(2, '0');
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatDateTime(ts) {
+  if (!ts) return '--';
+  return new Date(ts).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDuration(mins) {
+  const m = Math.round(Number(mins || 0));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return `${h}h ${rem}m`;
 }
 
 function barClass(pct) {
@@ -99,10 +129,15 @@ function renderState(s) {
     loadFloorplan(s.map.curMapId);
   }
 
+  if (mapViewer) {
+    mapViewer.setCharging(s.status === 4);
+  }
+
   $('statusText').textContent = s.statusText || '--';
   const parts = [];
-  if (s.faultText && !s.faultIsError) parts.push(s.faultText);
-  if (s.sweepTypeText) parts.push(`Type: ${s.sweepTypeText}`);
+  if (s.activeTask) parts.push(s.activeTask);
+  else if (s.faultText && !s.faultIsError) parts.push(s.faultText);
+  if (!s.activeTask && s.sweepTypeText && s.sweepType !== 0) parts.push(`Type: ${s.sweepTypeText}`);
   if (s.modeText) parts.push(`Mode: ${s.modeText}`);
   $('subStatusText').textContent = parts.join(' • ');
 
@@ -201,6 +236,7 @@ async function loadFloorplan(mapId = null) {
       const dt = data.map.parsedAt ? new Date(data.map.parsedAt).toLocaleString() : 'cached';
       $('mapMeta').textContent = `Map #${data.mapId} • ${h.sizeX}×${h.sizeY} • ${data.map.rooms.length} room(s) • Cached ${dt}`;
       mapViewer.setMapData(data.map, data.livePath || [], data.latestPose || null);
+      mapViewer.setCharging(currentState?.status === 4);
       mapViewer.setSelectedRooms(selectedRooms);
     } else {
       $('mapEmpty').classList.remove('hidden');
@@ -329,7 +365,7 @@ async function startQrLoginFlow() {
     qrPollingActive = true;
     const myPendingId = pending2FAId;
     while (qrPollingActive && pending2FAId === myPendingId) {
-      const pollResp = await fetch('/api/cloud/qr/poll', {
+      const pollResp = await fetch(apiUrl('/api/cloud/qr/poll'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -416,6 +452,135 @@ async function importBinFile(file) {
   }
 }
 
+function renderNotifications(data) {
+  if (!data) return;
+  const pill = $('alertsCountPill');
+  const unread = data.unreadCount || 0;
+  if (unread > 0) {
+    pill.textContent = unread > 99 ? '99+' : String(unread);
+    pill.classList.remove('hidden');
+    pill.classList.toggle('warn', (data.activeIssuesCount || 0) === 0);
+  } else {
+    pill.classList.add('hidden');
+  }
+
+  const list = $('alertsList');
+  if (!data.items || data.items.length === 0) {
+    list.innerHTML = '<div class="muted small">No alerts yet. Everything looks good.</div>';
+    return;
+  }
+
+  list.innerHTML = data.items
+    .map((n) => {
+      const classes = [
+        'alert-item',
+        `sev-${n.severity || 'info'}`,
+        n.acknowledged ? '' : 'unread',
+        n.resolved ? 'resolved' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `
+        <div class="${classes}">
+          <div class="item-top">
+            <span class="item-title">${escapeHtml(n.title)}</span>
+            <span class="sev-tag ${escapeHtml(n.severity || 'info')}">${escapeHtml(n.resolved ? 'Resolved' : n.severity)}</span>
+          </div>
+          <div class="item-msg">${escapeHtml(n.message)}</div>
+          <div class="item-meta">
+            <span>${formatDateTime(n.timestamp)} • ${escapeHtml(n.category || 'robot')}</span>
+            ${n.acknowledged ? '<span>Read</span>' : `<button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:11px;" data-ack-id="${escapeHtml(n.id)}">Dismiss</button>`}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function maybeSendBrowserPush(note) {
+  if (!note) return;
+  const enabled = localStorage.getItem('s10_browser_push') === '1';
+  if (!enabled || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    new Notification(`Xiaomi S10: ${note.title}`, {
+      body: note.message,
+      tag: note.key || note.id,
+    });
+  } catch (_) {}
+}
+
+function renderHistory(data) {
+  if (!data) return;
+  const sum = data.summary || {};
+  $('histRuns').textContent = String(sum.totalRuns || 0);
+  $('histArea').innerHTML = `${sum.totalAreaM2 || 0} m&sup2;`;
+  $('histTime').textContent = formatDuration(sum.totalDurationMin || 0);
+
+  const list = $('historyList');
+  if (!data.items || data.items.length === 0) {
+    list.innerHTML = '<div class="muted small">No cleaning runs recorded yet. Start a clean and it will appear here automatically.</div>';
+    return;
+  }
+
+  list.innerHTML = data.items
+    .map((r) => {
+      let triggerLabel = r.trigger || r.sweepTypeText || 'Clean';
+      if (r.trigger === 'rooms' && r.triggerMeta?.roomNames?.length) {
+        triggerLabel = `Rooms: ${r.triggerMeta.roomNames.join(', ')}`;
+      } else if (r.trigger === 'zone') {
+        triggerLabel = `Zone Clean (${r.triggerMeta?.zoneCount || 1})`;
+      } else if (r.trigger === 'goto') {
+        triggerLabel = 'Go-To Spot Clean';
+      } else if (r.trigger === 'full') {
+        triggerLabel = 'Full Clean';
+      }
+
+      const bat =
+        r.batteryStart !== null && r.batteryEnd !== null
+          ? ` • Bat ${r.batteryStart}%→${r.batteryEnd}%`
+          : '';
+      const hasPath = (r.pathPointCount || 0) > 1;
+      const errLine = r.faultText ? `<div class="item-msg" style="color:#fca5a5;">Error: ${escapeHtml(r.faultText)}</div>` : '';
+
+      return `
+        <div class="history-item">
+          <div class="item-top">
+            <span class="item-title">${escapeHtml(triggerLabel)}</span>
+            <span class="sev-tag ${escapeHtml(r.status)}">${escapeHtml(r.status.replace('_', ' '))}</span>
+          </div>
+          <div class="item-msg">
+            ${r.areaM2 ?? 0} m&sup2; • ${r.durationMin ?? 0} min • ${escapeHtml(r.modeText || '')} (${escapeHtml(r.suctionText || '')})${bat}
+          </div>
+          ${errLine}
+          <div class="item-meta">
+            <span>${formatDateTime(r.startedAt)}</span>
+            <div style="display:flex;gap:6px;">
+              ${hasPath ? `<button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:11px;" data-replay-id="${escapeHtml(r.id)}">View Path</button>` : ''}
+              <button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:11px;" data-del-history="${escapeHtml(r.id)}">Delete</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function loadAlertSettings() {
+  try {
+    const res = await api('/api/alerts/settings');
+    if (res.settings?.webhookUrl) {
+      $('webhookUrlInput').value = res.settings.webhookUrl;
+    }
+  } catch (_) {}
+  const pushToggle = $('browserPushToggle');
+  if (pushToggle) {
+    pushToggle.checked =
+      localStorage.getItem('s10_browser_push') === '1' &&
+      'Notification' in window &&
+      Notification.permission === 'granted';
+  }
+}
+
 function initMapViewer() {
   mapViewer = new window.MapViewer($('mapCanvas'), {
     onRoomToggle: (roomId) => toggleRoomId(roomId),
@@ -462,6 +627,10 @@ function initMapViewer() {
     });
 
   $('fitMapBtn').addEventListener('click', () => mapViewer.fitToView());
+  $('clearReplayBtn').addEventListener('click', () => {
+    mapViewer.setReplayPath(null);
+    $('clearReplayBtn').classList.add('hidden');
+  });
 
   $('startZoneBtn').addEventListener('click', async () => {
     try {
@@ -502,6 +671,124 @@ function initMapViewer() {
 }
 
 function wireEvents() {
+  // Alerts & Notifications controls
+  $('alertsJumpBtn').addEventListener('click', () => {
+    $('alertsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  $('browserPushToggle').addEventListener('change', async (e) => {
+    if (e.target.checked) {
+      if (!('Notification' in window)) {
+        e.target.checked = false;
+        showToast('Browser notifications not supported here', true);
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        e.target.checked = false;
+        localStorage.setItem('s10_browser_push', '0');
+        showToast('Notification permission denied', true);
+        return;
+      }
+      localStorage.setItem('s10_browser_push', '1');
+      showToast('Browser push notifications enabled');
+    } else {
+      localStorage.setItem('s10_browser_push', '0');
+      showToast('Browser push notifications disabled');
+    }
+  });
+
+  $('testAlertBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/alerts/test', 'POST');
+      showToast('Test alert triggered');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('ackAllAlertsBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/notifications/ack', 'POST', {});
+      renderNotifications(res);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('clearAlertsBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/notifications', 'DELETE');
+      renderNotifications(res);
+      showToast('Notifications cleared');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('alertsList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-ack-id]');
+    if (!btn) return;
+    try {
+      const res = await api('/api/notifications/ack', 'POST', { id: btn.dataset.ackId });
+      renderNotifications(res);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('saveWebhookBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/alerts/settings', 'POST', { webhookUrl: $('webhookUrlInput').value.trim() });
+      showToast('Webhook URL saved');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Cleaning History controls
+  $('clearHistoryBtn').addEventListener('click', async () => {
+    if (!confirm('Clear all saved cleaning history?')) return;
+    try {
+      await api('/api/history', 'DELETE');
+      showToast('Cleaning history cleared');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('historyList').addEventListener('click', async (e) => {
+    const replayBtn = e.target.closest('[data-replay-id]');
+    if (replayBtn) {
+      try {
+        const res = await api(`/api/history/${encodeURIComponent(replayBtn.dataset.replayId)}`);
+        if (res.record?.path?.length > 1) {
+          if (res.record.mapId && Number(res.record.mapId) !== Number(loadedMapId)) {
+            await loadFloorplan(res.record.mapId);
+          }
+          mapViewer.setReplayPath(res.record.path);
+          $('clearReplayBtn').classList.remove('hidden');
+          $('mapStage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          showToast(`Showing cleaning trail (${res.record.path.length} points)`);
+        } else {
+          showToast('No path points saved for this run', true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-del-history]');
+    if (delBtn) {
+      try {
+        await api(`/api/history/${encodeURIComponent(delBtn.dataset.delHistory)}`, 'DELETE');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  });
+
   // Cloud sync & .bin import controls
   $('syncCloudBtn').addEventListener('click', handleCloudSyncClick);
   $('emptySyncBtn').addEventListener('click', handleCloudSyncClick);
@@ -585,7 +872,7 @@ function wireEvents() {
     btn.disabled = true;
     btn.textContent = 'Signing in...';
     try {
-      const resp = await fetch('/api/cloud/login', {
+      const resp = await fetch(apiUrl('/api/cloud/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -620,7 +907,7 @@ function wireEvents() {
     btn.disabled = true;
     btn.textContent = 'Submitting...';
     try {
-      const resp = await fetch('/api/cloud/captcha', {
+      const resp = await fetch(apiUrl('/api/cloud/captcha'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pendingId: pending2FAId, captCode }),
@@ -935,7 +1222,7 @@ function wireEvents() {
 }
 
 function startStream() {
-  const es = new EventSource('/api/events');
+  const es = new EventSource(apiUrl('/api/events'));
   es.addEventListener('state', (ev) => {
     try {
       renderState(JSON.parse(ev.data));
@@ -950,6 +1237,28 @@ function startStream() {
   es.addEventListener('map_updated', () => {
     loadMapsAndRooms();
   });
+  es.addEventListener('notifications', (ev) => {
+    try {
+      renderNotifications(JSON.parse(ev.data));
+    } catch (_) {}
+  });
+  es.addEventListener('notification', (ev) => {
+    try {
+      const payload = JSON.parse(ev.data);
+      if (payload.summary) renderNotifications(payload.summary);
+      if (payload.note) {
+        maybeSendBrowserPush(payload.note);
+        if (payload.note.severity === 'error' || payload.note.severity === 'warning') {
+          showToast(`${payload.note.title}: ${payload.note.message}`, payload.note.severity === 'error');
+        }
+      }
+    } catch (_) {}
+  });
+  es.addEventListener('history', (ev) => {
+    try {
+      renderHistory(JSON.parse(ev.data));
+    } catch (_) {}
+  });
   es.onerror = () => {
     const badge = $('connBadge');
     badge.textContent = 'Reconnecting...';
@@ -960,5 +1269,6 @@ function startStream() {
 initMapViewer();
 wireEvents();
 refreshCloudStatus();
+loadAlertSettings();
 startStream();
 loadMapsAndRooms();

@@ -1,0 +1,44 @@
+name: Xiaomi Robot Vacuum S10 Local
+version: "1.2.0"
+slug: xiaomi_s10_local
+description: Local LAN control, interactive floorplan map, cleaning history, alerts, and MQTT Auto-Discovery for Xiaomi Robot Vacuum S10 (ijai.vacuum.v17)
+arch:
+  - amd64
+  - aarch64
+  - armv7
+  - armhf
+  - i386
+init: false
+startup: services
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 3000
+panel_icon: mdi:robot-vacuum
+panel_title: Xiaomi S10
+services:
+  - mqtt:want
+options:
+  robot_ip: "192.168.1.102"
+  robot_token: ""
+  robot_model: "ijai.vacuum.v17"
+  poll_interval_ms: 4000
+  mqtt_enabled: true
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_username: ""
+  mqtt_password: ""
+  mqtt_topic_prefix: "xiaomi_s10"
+  webhook_url: ""
+schema:
+  robot_ip: str
+  robot_token: password
+  robot_model: str
+  poll_interval_ms: int(1000,60000)
+  mqtt_enabled: bool
+  mqtt_host: str?
+  mqtt_port: port
+  mqtt_username: str?
+  mqtt_password: password?
+  mqtt_topic_prefix: str
+  webhook_url: str?
