@@ -11,7 +11,7 @@ RUN npm ci --omit=dev
 COPY app/src ./src
 COPY app/public ./public
 COPY run.sh /run.sh
-RUN chmod a+x /run.sh
+RUN sed -i 's/\r$//' /run.sh && chmod a+x /run.sh
 
 ENV PORT=3000
 ENV HOST=0.0.0.0
