@@ -3,7 +3,7 @@
 // or connects using manual MQTT_HOST / options.json settings.
 
 const mqtt = require('mqtt');
-const { renderMapPng } = require('./map-renderer');
+const { renderMapPng, getRenderGeometry } = require('./map-renderer');
 
 const HA_VACUUM_STATE = {
   0: 'docked',     // Sleep (often on dock)
@@ -201,13 +201,24 @@ class HaMqttBridge {
       device: dev,
     });
 
-    // 2. Live Floorplan Camera entity
+    // 2. Live Floorplan Camera entity + Map Metadata sensor (for interactive Lovelace card)
     this._pubDiscovery('camera', 'map', {
       name: 'Floorplan Map',
       unique_id: `${this.deviceSlug}_map`,
       topic: this._topic('map/image'),
       availability_topic: avail,
       icon: 'mdi:floor-plan',
+      device: dev,
+    });
+    this._pubDiscovery('sensor', 'map_meta', {
+      name: 'Map Metadata',
+      unique_id: `${this.deviceSlug}_map_meta`,
+      state_topic: this._topic('map/meta'),
+      value_template: '{{ value_json.mapId }}',
+      json_attributes_topic: this._topic('map/meta'),
+      entity_category: 'diagnostic',
+      icon: 'mdi:map-marker-radius',
+      availability_topic: avail,
       device: dev,
     });
 
@@ -449,6 +460,10 @@ class HaMqttBridge {
     try {
       const pngBuf = renderMapPng(cachedMap, { livePath, latestPose, isCharging });
       this._pub('map/image', pngBuf, true);
+      const meta = getRenderGeometry(cachedMap);
+      if (meta) {
+        this._pub('map/meta', meta, true);
+      }
     } catch (err) {
       console.error('MQTT map render failed:', err.message);
     }

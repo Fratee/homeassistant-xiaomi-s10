@@ -10,6 +10,7 @@ RUN npm ci --omit=dev
 
 COPY app/src ./src
 COPY app/public ./public
+COPY app/lovelace ./lovelace
 COPY run.sh /run.sh
 RUN sed -i 's/\r$//' /run.sh && chmod a+x /run.sh
 

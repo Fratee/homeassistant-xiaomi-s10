@@ -117,6 +117,98 @@ function drawLine(rgba, w, h, x0, y0, x1, y1, r, g, b, a = 255, thickness = 1, d
   }
 }
 
+function getRenderGeometry(parsedMap) {
+  if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) return null;
+
+  const head = parsedMap.head;
+  const srcW = head.sizeX;
+  const srcH = head.sizeY;
+  const grid = rleDecode(parsedMap.gridRle, srcW * srcH);
+
+  let minX = srcW, minY = srcH, maxX = 0, maxY = 0;
+  for (let iy = 0; iy < srcH; iy++) {
+    const cy = srcH - 1 - iy;
+    const rowOff = iy * srcW;
+    for (let ix = 0; ix < srcW; ix++) {
+      if (grid[rowOff + ix] !== 0x00) {
+        if (ix < minX) minX = ix;
+        if (ix > maxX) maxX = ix;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    minX = 0; minY = 0; maxX = srcW - 1; maxY = srcH - 1;
+  }
+
+  const pad = 12;
+  const cropMinX = Math.max(0, minX - pad);
+  const cropMinY = Math.max(0, minY - pad);
+  const cropMaxX = Math.min(srcW - 1, maxX + pad);
+  const cropMaxY = Math.min(srcH - 1, maxY + pad);
+  const cropW = cropMaxX - cropMinX + 1;
+  const cropH = cropMaxY - cropMinY + 1;
+
+  const maxDim = Math.max(cropW, cropH);
+  const scale = maxDim <= 260 ? 3 : maxDim <= 420 ? 2 : 1;
+  const outW = cropW * scale;
+  const outH = cropH * scale;
+
+  const spanX = head.maxX - head.minX || 1;
+  const spanY = head.maxY - head.minY || 1;
+  const worldToOut = (wx, wy) => {
+    const ix = ((wx - head.minX) * srcW) / spanX;
+    const iy = ((wy - head.minY) * srcH) / spanY;
+    const cy = srcH - 1 - iy;
+    return {
+      x: Math.round((ix - cropMinX) * scale * 10) / 10,
+      y: Math.round((cy - cropMinY) * scale * 10) / 10,
+    };
+  };
+
+  const rooms = (parsedMap.rooms || []).map((r) => {
+    const p = worldToOut(r.labelX ?? r.centroidX ?? 0, r.labelY ?? r.centroidY ?? 0);
+    return {
+      id: r.id,
+      name: r.name,
+      px: p.x,
+      py: p.y,
+    };
+  });
+
+  const charger = parsedMap.charger
+    ? {
+        x: Math.round(parsedMap.charger.x * 1000) / 1000,
+        y: Math.round(parsedMap.charger.y * 1000) / 1000,
+        ...(() => {
+          const p = worldToOut(parsedMap.charger.x, parsedMap.charger.y);
+          return { px: p.x, py: p.y };
+        })(),
+      }
+    : null;
+
+  return {
+    mapId: head.mapHeadId,
+    imgW: outW,
+    imgH: outH,
+    srcW,
+    srcH,
+    minX: head.minX,
+    minY: head.minY,
+    maxX: head.maxX,
+    maxY: head.maxY,
+    cropMinX,
+    cropMinY,
+    cropMaxX,
+    cropMaxY,
+    scale,
+    charger,
+    rooms,
+    updatedAt: parsedMap.parsedAt || Date.now(),
+  };
+}
+
 function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging = false } = {}) {
   if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
     // Return a minimal dark 320x200 placeholder PNG
@@ -298,4 +390,4 @@ function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging 
   return encodePng(outW, outH, rgba);
 }
 
-module.exports = { encodePng, renderMapPng };
+module.exports = { encodePng, renderMapPng, getRenderGeometry };

@@ -21,6 +21,7 @@ fs.mkdirSync(DEST, { recursive: true });
 
 copyDir(path.join(ROOT, 'src'), path.join(DEST, 'src'));
 copyDir(path.join(ROOT, 'public'), path.join(DEST, 'public'));
+copyDir(path.join(ROOT, 'lovelace'), path.join(DEST, 'lovelace'));
 fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(DEST, 'package.json'));
 fs.copyFileSync(path.join(ROOT, 'package-lock.json'), path.join(DEST, 'package-lock.json'));
 

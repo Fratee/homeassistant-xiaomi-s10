@@ -21,6 +21,13 @@ Copy the `xiaomi_s10_local/` folder directly into `/addons/xiaomi_s10_local/` on
 - `select.*` (mode, suction, water flow, mop pattern) & `switch.*` (double clean, carpet boost)
 - `button.xiaomi_robot_vacuum_s10_clean_<room>` (one button per room on your active map!)
 
+### Interactive Lovelace Dashboard Card (Works over HTTPS / Nabu Casa / Mobile App)
+1. Download `xiaomi-s10-card.js` from the add-on's **Settings** tab (or copy [lovelace/xiaomi-s10-card.js](lovelace/xiaomi-s10-card.js)) to `/config/www/xiaomi-s10-card.js` in Home Assistant.
+2. Go to **Settings → Dashboards → ⋮ → Resources → Add Resource**:
+   - URL: `/local/xiaomi-s10-card.js`
+   - Type: **JavaScript Module**
+3. Refresh your browser and add the **Xiaomi S10 Interactive Floorplan** card (minimal YAML: `type: custom:xiaomi-s10-card`).
+
 ## Standalone PC Usage
 
 Reads `robot.md` (or `.env` / environment variables):

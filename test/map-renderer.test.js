@@ -1,6 +1,6 @@
 const assert = require('assert');
 const { rleEncode } = require('../src/map-parser');
-const { renderMapPng } = require('../src/map-renderer');
+const { renderMapPng, getRenderGeometry } = require('../src/map-renderer');
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -48,5 +48,22 @@ assert.ok(png.length > 500, 'PNG has meaningful payload');
 
 const pngCharging = renderMapPng(map, { livePath, latestPose: { x: 1.0, y: 0.5, phi: 1.57 }, isCharging: true });
 assert.strictEqual(Buffer.compare(pngCharging.subarray(0, 8), PNG_SIG), 0, 'Charging PNG valid');
+
+// 3. Verify getRenderGeometry matches PNG dimensions & pixelToWorld inverse math
+const geom = getRenderGeometry(map);
+assert.strictEqual(geom.imgW, png.readUInt32BE(16), 'geom.imgW matches PNG width');
+assert.strictEqual(geom.imgH, png.readUInt32BE(20), 'geom.imgH matches PNG height');
+assert.strictEqual(geom.rooms.length, 2, 'geom includes both rooms');
+
+// Invert charger pixel -> world (same formula as lovelace/xiaomi-s10-card.js)
+const spanX = geom.maxX - geom.minX;
+const spanY = geom.maxY - geom.minY;
+const ix = geom.charger.px / geom.scale + geom.cropMinX;
+const cy = geom.charger.py / geom.scale + geom.cropMinY;
+const iy = geom.srcH - 1 - cy;
+const backX = (ix * spanX) / geom.srcW + geom.minX;
+const backY = (iy * spanY) / geom.srcH + geom.minY;
+assert.ok(Math.abs(backX - map.charger.x) < 0.02, `backX mismatch: ${backX} vs ${map.charger.x}`);
+assert.ok(Math.abs(backY - map.charger.y) < 0.02, `backY mismatch: ${backY} vs ${map.charger.y}`);
 
 console.log(`ALL MAP RENDERER TESTS PASSED! (rendered ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, ${png.length} bytes)`);

@@ -24,6 +24,7 @@ const { renderMapPng } = require('./map-renderer');
 const { HaMqttBridge } = require('./mqtt-bridge');
 
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const LOVELACE_CARD_PATH = path.join(ROOT_DIR, 'lovelace', 'xiaomi-s10-card.js');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -869,6 +870,23 @@ function startServer() {
           return sendJson(res, 400, { ok: false, error: `Unknown raw request type: ${type}` });
         }
         return sendJson(res, 200, { ok: true, result });
+      }
+
+      // Downloadable Home Assistant Lovelace Card JS
+      if (req.method === 'GET' && pathname === '/xiaomi-s10-card.js') {
+        fs.readFile(LOVELACE_CARD_PATH, (err, content) => {
+          if (err) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Lovelace card file not found');
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          });
+          res.end(content);
+        });
+        return;
       }
 
       // Static web UI
