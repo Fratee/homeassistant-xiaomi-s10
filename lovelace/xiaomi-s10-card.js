@@ -101,6 +101,7 @@ class XiaomiS10Card extends HTMLElement {
       meta: findEntity(this._config.meta_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_meta', 'map_metadata', 's10_map_meta']),
       overlay: findEntity(this._config.overlay_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_overlay', 'map_live_overlay', 's10_map_overlay']),
       alert: findEntity(this._config.alert_entity, 'binary_sensor', ['xiaomi_robot_vacuum_s10_needs_attention', 'needs_attention']),
+      batterySensor: findEntity(this._config.battery_entity, 'sensor', ['xiaomi_robot_vacuum_s10_battery', 's10_battery']),
       statusSensor: findEntity(this._config.status_entity, 'sensor', ['xiaomi_robot_vacuum_s10_status']),
       taskSensor: findEntity(this._config.task_entity, 'sensor', ['xiaomi_robot_vacuum_s10_active_task']),
     };
@@ -905,10 +906,22 @@ class XiaomiS10Card extends HTMLElement {
     if (vacState?.attributes?.fan_speed) subParts.push(vacState.attributes.fan_speed);
     $('subtitle').textContent = subParts.join(' • ');
 
-    const bat = vacState?.attributes?.battery_level;
+    const batSensorState = entities.batterySensor ? this._hass.states[entities.batterySensor]?.state : null;
+    const rawBat =
+      batSensorState !== null && batSensorState !== undefined && batSensorState !== 'unknown' && batSensorState !== 'unavailable'
+        ? batSensorState
+        : vacState?.attributes?.battery_level;
+    const batNum = rawBat !== undefined && rawBat !== null && rawBat !== '' ? Number(rawBat) : NaN;
     const batPill = $('batPill');
-    batPill.textContent = bat !== undefined ? `${bat}%` : '--%';
-    batPill.className = `pill ${vacState?.state === 'cleaning' ? 'active' : vacState?.state === 'docked' ? 'ok' : ''}`;
+    batPill.textContent = Number.isFinite(batNum) ? `${Math.round(batNum)}%` : '--%';
+    const batClass = Number.isFinite(batNum) && batNum <= 15
+      ? 'warn'
+      : vacState?.state === 'cleaning'
+      ? 'active'
+      : vacState?.state === 'docked'
+      ? 'ok'
+      : '';
+    batPill.className = `pill ${batClass}`;
 
     const alertState = entities.alert ? this._hass.states[entities.alert] : null;
     $('alertPill').classList.toggle('hidden', alertState?.state !== 'on');
