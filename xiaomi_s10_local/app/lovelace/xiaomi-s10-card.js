@@ -936,10 +936,11 @@ class XiaomiS10Card extends HTMLElement {
 
     const busy = this._isDraggingZone || this._isPanning;
 
-    // Base floorplan PNG only needs updating when map metadata changes (no flicker during cleaning!)
+    // Base floorplan PNG updates whenever a fresh base image is rendered (renderedAt changes on startup/sync)
     if (camState?.attributes?.entity_picture) {
       const sep = camState.attributes.entity_picture.includes('?') ? '&' : '?';
-      const nextUrl = `${camState.attributes.entity_picture}${sep}_t=${meta?.updatedAt || ''}`;
+      const cacheKey = meta?.renderedAt || meta?.updatedAt || camState.last_updated || '';
+      const nextUrl = `${camState.attributes.entity_picture}${sep}_t=${encodeURIComponent(String(cacheKey))}`;
       if (nextUrl !== this._lastImgUrl && !busy) {
         this._lastImgUrl = nextUrl;
         imgEl.src = nextUrl;

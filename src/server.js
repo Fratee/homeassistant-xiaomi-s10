@@ -110,9 +110,10 @@ function startServer() {
   // Live LAN path tracking state (from A10.12 get-cur-path)
   let wasActive = false;
   let livePath = [];
-  let lastPoseId = 0;
+  let pathCursor = 0;
   let latestPose = null;
   let pathPollInFlight = false;
+  let seededHistoryMapId = null;
 
   // Pending 2FA login sessions held in memory only (10-min TTL)
   const pending2FASessions = new Map();
@@ -193,12 +194,25 @@ function startServer() {
         }
       }
 
+      // Seed livePath once on startup from the most recent recorded run for this map (when idle/charging)
+      if (!state.isActive && livePath.length === 0 && state.map?.curMapId && seededHistoryMapId !== state.map.curMapId) {
+        seededHistoryMapId = state.map.curMapId;
+        const recent = store.history.find(
+          (r) => Number(r.mapId) === Number(state.map.curMapId) && Array.isArray(r.path) && r.path.length > 1
+        );
+        if (recent) {
+          livePath = recent.path.slice();
+          broadcast('path', { curMapId: state.map.curMapId, points: livePath, latestPose });
+        }
+      }
+
       // Reset live path when transitioning from idle/docked to active cleaning
       if (state.isActive && !wasActive) {
         livePath = [];
-        lastPoseId = 0;
+        pathCursor = 0;
         latestPose = null;
         broadcast('path', { curMapId: state.map?.curMapId, points: livePath, latestPose, reset: true });
+        mqttBridge?.publishMapImage(state, livePath, latestPose, true);
       }
       // Snap robot pose to charger when docked & charging (status === 4)
       if (state.status === 4 && state.map?.curMapId) {
@@ -256,15 +270,13 @@ function startServer() {
     if (pathPollInFlight || !latestState.online || !latestState.isActive) return;
     pathPollInFlight = true;
     try {
-      const res = await robot.getCurrentPath(lastPoseId, lastPoseId + 200);
+      const res = await robot.getCurrentPath(pathCursor, pathCursor + 200);
       if (res.points && res.points.length > 0) {
         for (const pt of res.points) {
-          if (pt.poseId >= lastPoseId) {
-            livePath.push(pt);
-            lastPoseId = pt.poseId + 1;
-            latestPose = pt;
-          }
+          livePath.push(pt);
+          latestPose = pt;
         }
+        pathCursor += res.points.length;
         // Cap in-memory trail to 15,000 points
         if (livePath.length > 15000) {
           livePath = livePath.slice(-15000);
@@ -360,8 +372,9 @@ function startServer() {
         if (!body.mapId) return sendJson(res, 400, { ok: false, error: 'Missing mapId' });
         const result = await robot.setCurrentMap(body.mapId);
         livePath = [];
-        lastPoseId = 0;
+        pathCursor = 0;
         latestPose = null;
+        seededHistoryMapId = null;
         setTimeout(pollRobot, 500);
         return sendJson(res, 200, { ok: true, result });
       }

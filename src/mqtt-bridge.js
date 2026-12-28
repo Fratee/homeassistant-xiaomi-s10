@@ -65,6 +65,8 @@ class HaMqttBridge {
     this.lastOverlayPublishMs = 0;
     this.lastOverlaySig = '';
     this.lastState = null;
+    this.lastLivePath = [];
+    this.lastPose = null;
   }
 
   async start() {
@@ -121,7 +123,7 @@ class HaMqttBridge {
       this.client.subscribe(`${this.discoveryPrefix}/status`);
       if (this.lastState) {
         this._publishDiscovery(this.lastState);
-        this.publishState(this.lastState, [], null, true);
+        this.publishState(this.lastState, this.lastLivePath, this.lastPose, true);
       }
     });
 
@@ -401,6 +403,8 @@ class HaMqttBridge {
 
   publishState(state, livePath = [], latestPose = null, forceMap = false) {
     this.lastState = state;
+    this.lastLivePath = Array.isArray(livePath) ? livePath : [];
+    this.lastPose = latestPose;
     if (!this.client || !this.connected) return;
 
     if (!this.discoveredRoomsKey || forceMap) {
@@ -482,12 +486,20 @@ class HaMqttBridge {
     }
 
     // 2. Lightweight live vector overlay (robot pose + segmented cleaning/navigation path)
-    const overlaySig = `${mapId}:${isCharging}:${livePath.length}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}`;
+    this.lastLivePath = Array.isArray(livePath) ? livePath : [];
+    this.lastPose = latestPose;
+    const lastPt = this.lastLivePath.length ? this.lastLivePath[this.lastLivePath.length - 1] : null;
+    const overlaySig = `${mapId}:${isCharging}:${!!state?.isActive}:${this.lastLivePath.length}:${lastPt?.x?.toFixed?.(2)}:${lastPt?.y?.toFixed?.(2)}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}`;
     if (force || (overlaySig !== this.lastOverlaySig && now - this.lastOverlayPublishMs >= 1800)) {
       this.lastOverlaySig = overlaySig;
       this.lastOverlayPublishMs = now;
       try {
-        const overlay = buildLiveOverlay(cachedMap, { livePath, latestPose, isCharging });
+        const overlay = buildLiveOverlay(cachedMap, {
+          livePath: this.lastLivePath,
+          latestPose,
+          isCharging,
+          isActive: !!state?.isActive,
+        });
         this._pub('map/overlay', overlay, true);
       } catch (err) {
         console.error('MQTT overlay publish failed:', err.message);
@@ -501,7 +513,7 @@ class HaMqttBridge {
       if (this.lastState) {
         this.discoveredRoomsKey = '';
         this._publishDiscovery(this.lastState);
-        this.publishState(this.lastState, [], null, true);
+        this.publishState(this.lastState, this.lastLivePath, this.lastPose, true);
       }
       return;
     }

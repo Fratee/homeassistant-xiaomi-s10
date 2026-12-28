@@ -213,12 +213,13 @@ function getRenderGeometry(parsedMap) {
     noGoAreas: mapPolyList(parsedMap.noGoAreas),
     noMopAreas: mapPolyList(parsedMap.noMopAreas),
     updatedAt: parsedMap.parsedAt || Date.now(),
+    renderedAt: Date.now(),
   };
 }
 
 // Build compact live SVG overlay payload (robot pose + downsampled segmented path)
 // Stays well under Home Assistant's 16 KB attribute limit (~5 KB max for 320 points).
-function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharging = false } = {}) {
+function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharging = false, isActive = false } = {}) {
   if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
     return { mapId: null, isCharging: !!isCharging, pose: null, path: [], updatedAt: Date.now() };
   }
@@ -239,7 +240,13 @@ function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharg
       }
     : null;
 
-  const srcTrail = livePath && livePath.length > 1 ? livePath : parsedMap.historyPath || [];
+  // During active cleaning, only show current run's livePath (never fall back to stale cloud historyPath)
+  const srcTrail =
+    livePath && livePath.length > 1
+      ? livePath
+      : isActive
+      ? []
+      : parsedMap.historyPath || [];
   const maxPts = 320;
   let sampled = srcTrail;
   if (srcTrail.length > maxPts) {

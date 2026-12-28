@@ -185,8 +185,8 @@ function parseMultiPropWifiOwner(rawStr) {
   return { wifiSn: null, ownerId: null };
 }
 
-// Parse A10.12 get-cur-path output: "[first_poseid, x, y, phi, update, ...]"
-function parseCurPathArray(rawVal) {
+// Parse A10.12 get-cur-path output: "[first_poseid_or_ts, x, y, phi, update, ...]"
+function parseCurPathArray(rawVal, startIndex = 0) {
   let arr = rawVal;
   if (typeof rawVal === 'string') {
     try {
@@ -208,6 +208,7 @@ function parseCurPathArray(rawVal) {
     const update = Number(arr[i + 3]);
     if (Number.isFinite(x) && Number.isFinite(y)) {
       points.push({
+        index: startIndex + points.length,
         poseId: firstPoseId + points.length,
         x,
         y,
@@ -458,7 +459,7 @@ class S10Robot {
       { piid: 16, value: Number(endPoint) },
     ]);
     const entry = Array.isArray(res?.out) ? res.out.find((o) => o.piid === 5) || res.out[0] : null;
-    return parseCurPathArray(entry?.value);
+    return parseCurPathArray(entry?.value, Number(startPoint));
   }
 
   // Room cleaning (A7.3)
