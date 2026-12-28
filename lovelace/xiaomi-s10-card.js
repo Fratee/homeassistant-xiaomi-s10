@@ -211,6 +211,9 @@ class XiaomiS10Card extends HTMLElement {
           display: block;
         }
         ha-card {
+          position: relative;
+          isolation: isolate;
+          z-index: 0;
           overflow: hidden;
           padding: 14px;
           color: var(--primary-text-color);
@@ -288,6 +291,8 @@ class XiaomiS10Card extends HTMLElement {
 
         .map-wrap {
           position: relative;
+          isolation: isolate;
+          z-index: 0;
           width: 100%;
           border-radius: 12px;
           overflow: hidden;
@@ -373,7 +378,7 @@ class XiaomiS10Card extends HTMLElement {
           display: flex;
           flex-direction: column;
           gap: 4px;
-          z-index: 5;
+          z-index: 1;
         }
         .zoom-btn {
           appearance: none;
@@ -403,7 +408,7 @@ class XiaomiS10Card extends HTMLElement {
           position: absolute;
           left: 10px;
           bottom: 10px;
-          z-index: 5;
+          z-index: 1;
           display: inline-flex;
           align-items: center;
           gap: 10px;
