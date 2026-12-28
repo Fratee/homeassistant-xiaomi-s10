@@ -8,6 +8,7 @@
 </head>
 <body>
   <div class="container">
+    <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
         <div class="logo">S10</div>
@@ -17,153 +18,166 @@
         </div>
       </div>
       <div class="topbar-right">
-        <button class="btn btn-ghost btn-sm alerts-pill" id="alertsJumpBtn" title="Jump to Notifications & Alerts">
-          Alerts <span class="count-pill hidden" id="alertsCountPill">0</span>
-        </button>
         <span class="badge badge-muted" id="connBadge">Connecting</span>
         <button class="btn btn-ghost btn-sm" id="refreshBtn" title="Refresh state now">Refresh</button>
       </div>
     </header>
 
+    <!-- Primary Tab Navigation -->
+    <nav class="tabbar" id="tabBar" role="tablist">
+      <button class="tab-btn active" data-tab="control" role="tab" aria-selected="true">Control</button>
+      <button class="tab-btn" data-tab="history" role="tab" aria-selected="false">
+        History <span class="tab-pill muted-pill hidden" id="historyTabCount">0</span>
+      </button>
+      <button class="tab-btn" data-tab="alerts" role="tab" aria-selected="false">
+        Alerts <span class="count-pill hidden" id="alertsCountPill">0</span>
+      </button>
+      <button class="tab-btn" data-tab="settings" role="tab" aria-selected="false">Settings</button>
+    </nav>
+
     <div class="alert hidden" id="errorBanner"></div>
 
-    <!-- Hero Status & Primary Controls -->
-    <section class="card hero-card">
-      <div class="hero-top">
-        <div class="status-block">
-          <div class="label">Status</div>
-          <div class="status-main" id="statusText">--</div>
-          <div class="substatus" id="subStatusText">--</div>
-        </div>
+    <!-- ===================== TAB 1: CONTROL ===================== -->
+    <main class="tab-pane active" id="pane-control" data-pane="control">
+      <!-- Hero Status & Primary Actions -->
+      <section class="card hero-card">
+        <div class="hero-top">
+          <div class="status-block">
+            <div class="label">Status</div>
+            <div class="status-main" id="statusText">--</div>
+            <div class="substatus" id="subStatusText">--</div>
+          </div>
 
-        <div class="stats-grid">
-          <div class="stat">
-            <div class="label">Battery</div>
-            <div class="stat-val" id="batteryText">--%</div>
-            <div class="bar"><div class="bar-fill" id="batteryBar" style="width: 0%"></div></div>
-          </div>
-          <div class="stat">
-            <div class="label">Last / Active Area</div>
-            <div class="stat-val" id="areaText">-- m&sup2;</div>
-            <div class="stat-sub" id="timeText">-- min</div>
-          </div>
-          <div class="stat">
-            <div class="label">Hardware</div>
-            <div class="chips">
-              <span class="chip" id="doorChip">Tank: --</span>
-              <span class="chip" id="clothChip">Mop: --</span>
+          <div class="stats-grid">
+            <div class="stat">
+              <div class="label">Battery</div>
+              <div class="stat-val" id="batteryText">--%</div>
+              <div class="bar"><div class="bar-fill" id="batteryBar" style="width: 0%"></div></div>
+            </div>
+            <div class="stat">
+              <div class="label">Session</div>
+              <div class="stat-val" id="areaText">-- m&sup2;</div>
+              <div class="stat-sub" id="timeText">-- min</div>
+            </div>
+            <div class="stat">
+              <div class="label">Attachments</div>
+              <div class="chips">
+                <span class="chip" id="doorChip">Tank: --</span>
+                <span class="chip" id="clothChip">Mop: --</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="action-row">
-        <button class="btn btn-primary" data-action="start">Start Clean</button>
-        <button class="btn btn-secondary" data-action="stop">Pause / Stop</button>
-        <button class="btn btn-secondary" data-action="dock">Return to Dock</button>
-        <button class="btn btn-ghost" data-action="locate">Locate (Beep)</button>
-      </div>
-    </section>
+        <div class="action-row">
+          <button class="btn btn-primary" data-action="start">Start Clean</button>
+          <button class="btn btn-secondary" data-action="stop">Pause / Stop</button>
+          <button class="btn btn-secondary" data-action="dock">Return to Dock</button>
+          <button class="btn btn-ghost" data-action="locate">Locate</button>
+        </div>
+      </section>
 
-    <!-- Interactive Floorplan Map Card -->
-    <section class="card map-card">
-      <div class="card-header-row map-header">
-        <div>
-          <h2>Floorplan Map</h2>
-          <div class="meta" id="mapMeta">Checking local map cache...</div>
-        </div>
-        <div class="map-header-actions">
-          <span class="chip mono" id="cloudSessionChip">100% LAN</span>
-          <button class="btn btn-secondary btn-sm" id="syncCloudBtn">Sync from Cloud</button>
-          <button class="btn btn-ghost btn-sm" id="importBinBtn">Import .bin</button>
-          <input type="file" id="importBinInput" accept=".bin,*/*" class="hidden" />
-        </div>
-      </div>
-
-      <div class="map-toolbar">
-        <div class="segmented map-tool-picker" id="mapToolPicker">
-          <button class="active" data-tool="rooms">Tap Rooms</button>
-          <button data-tool="zone">Drag Zone</button>
-          <button data-tool="goto">Click Go-To</button>
-        </div>
-        <div class="map-toolbar-right">
-          <button class="btn btn-ghost btn-sm hidden" id="clearReplayBtn">Clear Replay</button>
-          <span class="mono muted" id="mapCoords">--</span>
-          <button class="btn btn-ghost btn-sm" id="fitMapBtn">Fit View</button>
-        </div>
-      </div>
-
-      <div class="map-stage" id="mapStage">
-        <canvas id="mapCanvas"></canvas>
-        <div class="map-empty hidden" id="mapEmpty">
-          <div class="map-empty-title">No Cached Floorplan Yet</div>
-          <p class="muted small">
-            Sync your saved maps once from Xiaomi Cloud (via <strong>Sync from Cloud</strong> or <code>npm run sync-map</code>),
-            or drop a raw <code>.bin</code> map file here. After syncing, live robot position &amp; trail stream 100% over LAN.
-          </p>
-          <div class="action-row" style="justify-content: center;">
-            <button class="btn btn-primary btn-sm" id="emptySyncBtn">Sync Map from Cloud</button>
-            <button class="btn btn-secondary btn-sm" id="emptyImportBtn">Import .bin File</button>
+      <!-- Interactive Floorplan Map Card -->
+      <section class="card map-card">
+        <div class="card-header-row map-header">
+          <div>
+            <h2>Floorplan</h2>
+            <div class="meta" id="mapMeta">Checking local map cache...</div>
+          </div>
+          <div class="map-header-actions">
+            <div class="map-list inline-maps" id="mapList"></div>
+            <button class="btn btn-ghost btn-sm" id="fitMapBtn">Fit View</button>
           </div>
         </div>
-      </div>
 
-      <!-- Contextual action bar for Zone / Go-To / Room selections -->
-      <div class="map-action-bar" id="mapActionBar">
-        <div class="map-action-hint muted small" id="mapHint">
-          Tap rooms on the floorplan to select them for cleaning. Drag to pan, scroll/pinch to zoom.
+        <div class="map-toolbar">
+          <div class="segmented map-tool-picker" id="mapToolPicker">
+            <button class="active" data-tool="rooms">Tap Rooms</button>
+            <button data-tool="zone">Drag Zone</button>
+            <button data-tool="goto">Click Go-To</button>
+          </div>
+          <div class="map-toolbar-right">
+            <button class="btn btn-ghost btn-sm hidden" id="clearReplayBtn">Clear Replay</button>
+            <span class="mono muted" id="mapCoords">--</span>
+          </div>
         </div>
-        <div class="action-row compact" style="margin-top: 0;">
-          <button class="btn btn-primary btn-sm hidden" id="startZoneBtn">Clean Drawn Zone</button>
-          <button class="btn btn-ghost btn-sm hidden" id="clearZoneBtn">Clear Zones</button>
-          <button class="btn btn-primary btn-sm hidden" id="startGotoBtn">Send Robot to Pin</button>
-          <button class="btn btn-ghost btn-sm hidden" id="clearGotoBtn">Clear Pin</button>
-        </div>
-      </div>
-    </section>
 
-    <div class="grid-2">
-      <!-- Cleaning Settings -->
+        <div class="map-stage" id="mapStage">
+          <canvas id="mapCanvas"></canvas>
+          <div class="map-empty hidden" id="mapEmpty">
+            <div class="map-empty-title">No Cached Floorplan Yet</div>
+            <p class="muted small">
+              Sync your saved maps once from Xiaomi Cloud or drop a raw <code>.bin</code> map file here.
+              After syncing, live robot position &amp; trail stream 100% over LAN.
+            </p>
+            <div class="action-row" style="justify-content: center;">
+              <button class="btn btn-primary btn-sm" id="emptySyncBtn">Sync Map from Cloud</button>
+              <button class="btn btn-secondary btn-sm" id="emptyImportBtn">Import .bin File</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Contextual Action Bar (Rooms / Zones / Go-To) -->
+        <div class="map-action-bar" id="mapActionBar">
+          <div class="map-action-hint muted small" id="mapHint">
+            Tap rooms on the floorplan to select them. Drag to pan, scroll or pinch to zoom.
+          </div>
+          <div class="action-row compact" style="margin-top: 0;">
+            <button class="btn btn-primary btn-sm hidden" id="cleanRoomsBtn" disabled>Clean Selected Rooms</button>
+            <button class="btn btn-ghost btn-sm hidden" id="clearRoomsBtn">Clear Rooms</button>
+            <button class="btn btn-primary btn-sm hidden" id="startZoneBtn">Clean Drawn Zone</button>
+            <button class="btn btn-ghost btn-sm hidden" id="clearZoneBtn">Clear Zones</button>
+            <button class="btn btn-primary btn-sm hidden" id="startGotoBtn">Send Robot to Pin</button>
+            <button class="btn btn-ghost btn-sm hidden" id="clearGotoBtn">Clear Pin</button>
+          </div>
+        </div>
+
+        <!-- Quick Room Pills -->
+        <div class="rooms-strip">
+          <div class="label-row" style="margin-bottom: 6px;">
+            <span class="label" style="margin: 0;">Rooms</span>
+            <button class="btn-link" id="loadMapsBtn">Reload</button>
+          </div>
+          <div class="room-list" id="roomList">
+            <span class="muted small">Loading rooms...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cleaning Mode & Power Presets -->
       <section class="card">
         <h2>Cleaning Mode &amp; Power</h2>
+        <div class="grid-3">
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Mode</div>
+            <div class="segmented" data-setting="mode">
+              <button data-value="0">Sweep</button>
+              <button data-value="1">Sweep &amp; Mop</button>
+              <button data-value="2">Mop</button>
+            </div>
+          </div>
 
-        <div class="control-group">
-          <div class="label">Cleaning Mode</div>
-          <div class="segmented" data-setting="mode">
-            <button data-value="0">Sweep</button>
-            <button data-value="1">Sweep &amp; Mop</button>
-            <button data-value="2">Mop</button>
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Suction</div>
+            <div class="segmented" data-setting="suction">
+              <button data-value="0">Silent</button>
+              <button data-value="1">Standard</button>
+              <button data-value="2">Medium</button>
+              <button data-value="3">Turbo</button>
+            </div>
+          </div>
+
+          <div class="control-group" style="margin-bottom: 0;">
+            <div class="label">Water Flow</div>
+            <div class="segmented" data-setting="waterLevel">
+              <button data-value="0">Low</button>
+              <button data-value="1">Medium</button>
+              <button data-value="2">High</button>
+            </div>
           </div>
         </div>
 
-        <div class="control-group">
-          <div class="label">Suction Power</div>
-          <div class="segmented" data-setting="suction">
-            <button data-value="0">Silent</button>
-            <button data-value="1">Standard</button>
-            <button data-value="2">Medium</button>
-            <button data-value="3">Turbo</button>
-          </div>
-        </div>
-
-        <div class="control-group">
-          <div class="label">Water Flow</div>
-          <div class="segmented" data-setting="waterLevel">
-            <button data-value="0">Low</button>
-            <button data-value="1">Medium</button>
-            <button data-value="2">High</button>
-          </div>
-        </div>
-
-        <div class="control-group">
-          <div class="label">Mop Pattern</div>
-          <div class="segmented" data-setting="mopRoute">
-            <button data-value="0">S-Pattern</button>
-            <button data-value="1">Y-Pattern</button>
-          </div>
-        </div>
-
-        <div class="toggle-list">
+        <div class="quick-toggles">
           <label class="toggle-row">
             <span>Double Clean (2x pass)</span>
             <input type="checkbox" id="repeatToggle" />
@@ -174,151 +188,98 @@
           </label>
         </div>
       </section>
+    </main>
 
-      <!-- Rooms & Saved Maps -->
-      <section class="card">
-        <div class="card-header-row">
-          <h2>Rooms &amp; Saved Maps</h2>
-          <button class="btn btn-ghost btn-sm" id="loadMapsBtn">Reload</button>
-        </div>
-
-        <div class="control-group">
-          <div class="label">Active Map (stored on robot)</div>
-          <div class="map-list" id="mapList">
-            <span class="muted">Loading maps...</span>
-          </div>
-        </div>
-
-        <div class="control-group">
-          <div class="label">Rooms on Active Map</div>
-          <div class="room-list" id="roomList">
-            <span class="muted">Loading rooms...</span>
-          </div>
-        </div>
-
-        <div class="action-row compact">
-          <button class="btn btn-primary btn-sm" id="cleanRoomsBtn" disabled>Clean Selected Rooms</button>
-          <button class="btn btn-ghost btn-sm" id="clearRoomsBtn">Clear</button>
-        </div>
-      </section>
-
-      <!-- Manual Remote Control -->
-      <section class="card">
-        <h2>Manual Remote (D-Pad)</h2>
-        <p class="muted small">Steer the robot manually over LAN. Press Exit when done.</p>
-        <div class="dpad">
-          <div></div>
-          <button class="btn btn-secondary dpad-btn" data-dir="forward">&uarr;</button>
-          <div></div>
-          <button class="btn btn-secondary dpad-btn" data-dir="left">&larr;</button>
-          <button class="btn btn-danger dpad-btn" data-dir="stop">STOP</button>
-          <button class="btn btn-secondary dpad-btn" data-dir="right">&rarr;</button>
-          <div></div>
-          <button class="btn btn-secondary dpad-btn" data-dir="back">&darr;</button>
-          <div></div>
-        </div>
-        <div class="center-row">
-          <button class="btn btn-ghost btn-sm" data-dir="exit">Exit Remote Mode</button>
-        </div>
-      </section>
-
-      <!-- Consumables -->
-      <section class="card">
-        <h2>Consumables</h2>
-        <div class="consumables-list" id="consumablesList"></div>
-      </section>
-    </div>
-
-    <!-- Notifications & Alerts + Cleaning History -->
-    <div class="grid-2">
-      <section class="card" id="alertsCard">
-        <div class="card-header-row">
-          <div>
-            <h2>Alerts &amp; Notifications</h2>
-            <div class="meta" id="alertsMeta">Monitoring faults, battery, consumables &amp; LAN</div>
-          </div>
-          <div class="action-row compact" style="margin-top: 0;">
-            <button class="btn btn-ghost btn-sm" id="ackAllAlertsBtn">Mark All Read</button>
-            <button class="btn btn-ghost btn-sm" id="clearAlertsBtn">Clear</button>
-          </div>
-        </div>
-
-        <div class="alert-controls">
-          <label class="toggle-row" style="flex: 1;">
-            <span>Browser Push Notifications</span>
-            <input type="checkbox" id="browserPushToggle" />
-          </label>
-          <button class="btn btn-ghost btn-sm" id="testAlertBtn">Test</button>
-        </div>
-
-        <div class="alerts-list" id="alertsList">
-          <div class="muted small">No alerts yet.</div>
-        </div>
-
-        <details class="sub-details">
-          <summary>Home Assistant Webhook (Optional)</summary>
-          <div class="webhook-row">
-            <input type="text" id="webhookUrlInput" placeholder="http://homeassistant.local:8123/api/webhook/s10" />
-            <button class="btn btn-secondary btn-sm" id="saveWebhookBtn">Save</button>
-          </div>
-          <p class="muted small" style="margin: 6px 0 0;">
-            POSTs JSON alerts &amp; cleaning summaries automatically whenever issues occur or cleaning finishes.
-          </p>
-        </details>
-      </section>
-
-      <section class="card" id="historyCard">
+    <!-- ===================== TAB 2: HISTORY ===================== -->
+    <section class="tab-pane" id="pane-history" data-pane="history">
+      <div class="card" id="historyCard">
         <div class="card-header-row">
           <div>
             <h2>Cleaning History</h2>
-            <div class="meta" id="historyMeta">Stored locally in data/history.json</div>
+            <div class="meta" id="historyMeta">Stored locally in data/history.json — click View Path to replay on map</div>
           </div>
-          <button class="btn btn-ghost btn-sm" id="clearHistoryBtn">Clear</button>
+          <button class="btn btn-ghost btn-sm" id="clearHistoryBtn">Clear All</button>
         </div>
 
         <div class="history-summary" id="historySummary">
-          <div class="mini-stat"><span class="label">Runs</span><strong id="histRuns">0</strong></div>
+          <div class="mini-stat"><span class="label">Total Runs</span><strong id="histRuns">0</strong></div>
+          <div class="mini-stat"><span class="label">Completed</span><strong id="histCompleted">0</strong></div>
           <div class="mini-stat"><span class="label">Total Area</span><strong id="histArea">0 m&sup2;</strong></div>
           <div class="mini-stat"><span class="label">Total Time</span><strong id="histTime">0 min</strong></div>
         </div>
 
-        <div class="history-list" id="historyList">
+        <div class="history-list tall-list" id="historyList">
           <div class="muted small">No cleaning runs recorded yet. Start a clean and it will appear here automatically.</div>
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
 
-    <!-- Settings & Privacy -->
-    <section class="card">
-      <h2>Device Settings &amp; Privacy</h2>
+    <!-- ===================== TAB 3: ALERTS & MAINTENANCE ===================== -->
+    <section class="tab-pane" id="pane-alerts" data-pane="alerts">
       <div class="grid-2">
-        <div>
+        <section class="card" id="alertsCard">
+          <div class="card-header-row">
+            <div>
+              <h2>Alerts &amp; Notifications</h2>
+              <div class="meta" id="alertsMeta">Faults, battery, consumables &amp; LAN status</div>
+            </div>
+            <div class="action-row compact" style="margin-top: 0;">
+              <button class="btn btn-ghost btn-sm" id="ackAllAlertsBtn">Mark Read</button>
+              <button class="btn btn-ghost btn-sm" id="clearAlertsBtn">Clear</button>
+            </div>
+          </div>
+
+          <div class="alert-controls">
+            <label class="toggle-row" style="flex: 1;">
+              <span>Browser Push Notifications</span>
+              <input type="checkbox" id="browserPushToggle" />
+            </label>
+            <button class="btn btn-ghost btn-sm" id="testAlertBtn">Test</button>
+          </div>
+
+          <div class="alerts-list tall-list" id="alertsList">
+            <div class="muted small">No alerts yet. Everything looks good.</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Consumables &amp; Maintenance</h2>
+          <p class="muted small">Reset a counter after replacing the physical part.</p>
+          <div class="consumables-list" id="consumablesList"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 4: SETTINGS & TOOLS ===================== -->
+    <section class="tab-pane" id="pane-settings" data-pane="settings">
+      <div class="grid-2">
+        <!-- Device Preferences -->
+        <section class="card">
+          <h2>Device Preferences</h2>
+
+          <div class="control-group">
+            <div class="label">Mop Pattern</div>
+            <div class="segmented" data-setting="mopRoute">
+              <button data-value="0">S-Pattern</button>
+              <button data-value="1">Y-Pattern</button>
+            </div>
+          </div>
+
           <div class="control-group">
             <div class="label-row">
-              <span class="label">Voice Volume</span>
+              <span class="label" style="margin: 0;">Voice Volume</span>
               <span class="mono" id="volumeValue">-- / 10</span>
             </div>
             <input type="range" id="volumeSlider" min="0" max="10" step="1" value="0" />
           </div>
 
-          <div class="toggle-list">
+          <div class="toggle-list" style="margin-bottom: 16px;">
             <label class="toggle-row">
               <span>Remember Multi-Floor Maps</span>
               <input type="checkbox" id="rememberMapToggle" />
             </label>
           </div>
 
-          <div class="control-group" style="margin-top: 14px;">
-            <div class="label">Xiaomi Cloud Map Uploads (P10.23)</div>
-            <div class="action-row compact">
-              <button class="btn btn-secondary btn-sm" id="disableMapUploadBtn">Disable Cloud Map Upload</button>
-              <button class="btn btn-ghost btn-sm" id="enableMapUploadBtn">Enable Upload</button>
-              <button class="btn btn-danger btn-sm hidden" id="cloudLogoutBtn">Forget Cloud Session</button>
-            </div>
-          </div>
-        </div>
-
-        <div>
           <div class="label">Do Not Disturb (DND)</div>
           <div class="toggle-list" style="margin-bottom: 10px;">
             <label class="toggle-row">
@@ -337,29 +298,89 @@
             </label>
             <button class="btn btn-secondary btn-sm" id="saveDndBtn">Save DND</button>
           </div>
-        </div>
-      </div>
-    </section>
+        </section>
 
-    <!-- MIoT Raw Inspector -->
-    <details class="card inspector">
-      <summary>Advanced: MIoT Protocol Inspector</summary>
-      <div class="inspector-body">
-        <div class="inspector-row">
-          <select id="rawType">
-            <option value="get">get_properties (siid, piid)</option>
-            <option value="set">set_properties (siid, piid, value)</option>
-            <option value="action">action (siid, aiid, inArgs JSON)</option>
-            <option value="rpc">raw RPC (method, params JSON)</option>
-          </select>
-          <input type="number" id="rawSiid" placeholder="siid (e.g. 2)" value="2" />
-          <input type="number" id="rawPiid" placeholder="piid / aiid (e.g. 1)" value="1" />
-          <input type="text" id="rawVal" placeholder="value or JSON / method" />
-          <button class="btn btn-primary btn-sm" id="rawSendBtn">Send</button>
-        </div>
-        <pre class="code-out" id="rawOut">Ready. Pick an operation and click Send.</pre>
+        <!-- Manual Remote Control -->
+        <section class="card">
+          <h2>Manual Remote (D-Pad)</h2>
+          <p class="muted small">Steer the robot manually over LAN. Press Exit when done.</p>
+          <div class="dpad">
+            <div></div>
+            <button class="btn btn-secondary dpad-btn" data-dir="forward">&uarr;</button>
+            <div></div>
+            <button class="btn btn-secondary dpad-btn" data-dir="left">&larr;</button>
+            <button class="btn btn-danger dpad-btn" data-dir="stop">STOP</button>
+            <button class="btn btn-secondary dpad-btn" data-dir="right">&rarr;</button>
+            <div></div>
+            <button class="btn btn-secondary dpad-btn" data-dir="back">&darr;</button>
+            <div></div>
+          </div>
+          <div class="center-row">
+            <button class="btn btn-ghost btn-sm" data-dir="exit">Exit Remote Mode</button>
+          </div>
+        </section>
       </div>
-    </details>
+
+      <!-- Map Sync, Cloud Privacy & Webhook -->
+      <section class="card">
+        <div class="card-header-row">
+          <div>
+            <h2>Map Sync, Privacy &amp; Integrations</h2>
+            <div class="meta">Sync floorplans once from Xiaomi Cloud, then run 100% locally over LAN</div>
+          </div>
+          <span class="chip mono" id="cloudSessionChip">100% LAN</span>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="label">Floorplan Cache</div>
+            <div class="action-row compact" style="margin-top: 0; margin-bottom: 14px;">
+              <button class="btn btn-primary btn-sm" id="syncCloudBtn">Sync from Cloud</button>
+              <button class="btn btn-secondary btn-sm" id="importBinBtn">Import .bin</button>
+              <input type="file" id="importBinInput" accept=".bin,*/*" class="hidden" />
+              <button class="btn btn-danger btn-sm hidden" id="cloudLogoutBtn">Forget Cloud Session</button>
+            </div>
+
+            <div class="label">Xiaomi Cloud Map Uploads (P10.23)</div>
+            <div class="action-row compact" style="margin-top: 0;">
+              <button class="btn btn-secondary btn-sm" id="disableMapUploadBtn">Disable Cloud Map Upload</button>
+              <button class="btn btn-ghost btn-sm" id="enableMapUploadBtn">Enable Upload</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="label">Home Assistant / Custom Webhook URL</div>
+            <div class="webhook-row" style="margin-top: 0;">
+              <input type="text" id="webhookUrlInput" placeholder="http://homeassistant.local:8123/api/webhook/s10" />
+              <button class="btn btn-secondary btn-sm" id="saveWebhookBtn">Save</button>
+            </div>
+            <p class="muted small" style="margin: 6px 0 0;">
+              Optional. POSTs JSON alerts and cleaning summaries whenever issues occur or cleaning finishes.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Advanced: MIoT Protocol Inspector -->
+      <details class="card inspector">
+        <summary>Advanced: MIoT Protocol Inspector</summary>
+        <div class="inspector-body">
+          <div class="inspector-row">
+            <select id="rawType">
+              <option value="get">get_properties (siid, piid)</option>
+              <option value="set">set_properties (siid, piid, value)</option>
+              <option value="action">action (siid, aiid, inArgs JSON)</option>
+              <option value="rpc">raw RPC (method, params JSON)</option>
+            </select>
+            <input type="number" id="rawSiid" placeholder="siid (e.g. 2)" value="2" />
+            <input type="number" id="rawPiid" placeholder="piid / aiid (e.g. 1)" value="1" />
+            <input type="text" id="rawVal" placeholder="value or JSON / method" />
+            <button class="btn btn-primary btn-sm" id="rawSendBtn">Send</button>
+          </div>
+          <pre class="code-out" id="rawOut">Ready. Pick an operation and click Send.</pre>
+        </div>
+      </details>
+    </section>
   </div>
 
   <!-- Xiaomi Cloud Map Sync Modal -->

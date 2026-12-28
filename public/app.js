@@ -6,6 +6,39 @@ let loadedMapId = null;
 let cloudHasSession = false;
 let pending2FAId = null;
 let qrPollingActive = false;
+let activeTab = 'control';
+
+function switchTab(tabName) {
+  const valid = ['control', 'history', 'alerts', 'settings'];
+  const target = valid.includes(tabName) ? tabName : 'control';
+  activeTab = target;
+
+  $('tabBar')
+    .querySelectorAll('.tab-btn')
+    .forEach((btn) => {
+      const isMatch = btn.dataset.tab === target;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+
+  document.querySelectorAll('.tab-pane').forEach((pane) => {
+    pane.classList.toggle('active', pane.dataset.pane === target);
+  });
+
+  try {
+    localStorage.setItem('s10_active_tab', target);
+  } catch (_) {}
+
+  if (target === 'control' && mapViewer) {
+    requestAnimationFrame(() => {
+      mapViewer.resize();
+      if (mapViewer.map && !mapViewer._fittedOnce) {
+        mapViewer.fitToView();
+        mapViewer._fittedOnce = true;
+      }
+    });
+  }
+}
 
 function $(id) {
   return document.getElementById(id);
@@ -238,6 +271,7 @@ async function loadFloorplan(mapId = null) {
       mapViewer.setMapData(data.map, data.livePath || [], data.latestPose || null);
       mapViewer.setCharging(currentState?.status === 4);
       mapViewer.setSelectedRooms(selectedRooms);
+      mapViewer._fittedOnce = activeTab === 'control';
     } else {
       $('mapEmpty').classList.remove('hidden');
       $('mapMeta').textContent = data.mapId
@@ -293,11 +327,14 @@ async function loadMapsAndRooms() {
 
 function updateRoomButtons() {
   const btn = $('cleanRoomsBtn');
-  btn.disabled = selectedRooms.size === 0;
-  btn.textContent =
-    selectedRooms.size > 0
-      ? `Clean ${selectedRooms.size} Selected Room${selectedRooms.size > 1 ? 's' : ''}`
-      : 'Clean Selected Rooms';
+  const clearBtn = $('clearRoomsBtn');
+  const has = selectedRooms.size > 0;
+  btn.disabled = !has;
+  btn.classList.toggle('hidden', !has);
+  clearBtn.classList.toggle('hidden', !has);
+  btn.textContent = has
+    ? `Clean ${selectedRooms.size} Selected Room${selectedRooms.size > 1 ? 's' : ''}`
+    : 'Clean Selected Rooms';
 }
 
 function setCloudTab(tab) {
@@ -512,9 +549,17 @@ function maybeSendBrowserPush(note) {
 function renderHistory(data) {
   if (!data) return;
   const sum = data.summary || {};
-  $('histRuns').textContent = String(sum.totalRuns || 0);
+  const totalRuns = sum.totalRuns || 0;
+  $('histRuns').textContent = String(totalRuns);
+  if ($('histCompleted')) $('histCompleted').textContent = String(sum.completedRuns || 0);
   $('histArea').innerHTML = `${sum.totalAreaM2 || 0} m&sup2;`;
   $('histTime').textContent = formatDuration(sum.totalDurationMin || 0);
+
+  const tabCount = $('historyTabCount');
+  if (tabCount) {
+    tabCount.textContent = String(totalRuns);
+    tabCount.classList.toggle('hidden', totalRuns === 0);
+  }
 
   const list = $('historyList');
   if (!data.items || data.items.length === 0) {
@@ -671,10 +716,14 @@ function initMapViewer() {
 }
 
 function wireEvents() {
+  // Tab navigation
+  $('tabBar')
+    .querySelectorAll('.tab-btn')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
   // Alerts & Notifications controls
-  $('alertsJumpBtn').addEventListener('click', () => {
-    $('alertsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
 
   $('browserPushToggle').addEventListener('change', async (e) => {
     if (e.target.checked) {
@@ -768,7 +817,12 @@ function wireEvents() {
           }
           mapViewer.setReplayPath(res.record.path);
           $('clearReplayBtn').classList.remove('hidden');
-          $('mapStage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          switchTab('control');
+          requestAnimationFrame(() => {
+            mapViewer.resize();
+            mapViewer.fitToView();
+            $('mapStage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
           showToast(`Showing cleaning trail (${res.record.path.length} points)`);
         } else {
           showToast('No path points saved for this run', true);
@@ -1268,6 +1322,10 @@ function startStream() {
 
 initMapViewer();
 wireEvents();
+const savedTab = (() => {
+  try { return localStorage.getItem('s10_active_tab'); } catch (_) { return null; }
+})();
+switchTab(savedTab || 'control');
 refreshCloudStatus();
 loadAlertSettings();
 startStream();
