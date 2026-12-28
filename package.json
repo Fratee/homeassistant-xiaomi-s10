@@ -8,7 +8,7 @@
     "probe": "node src/probe.js",
     "sync-map": "node src/cloud-sync.js",
     "sync-addon": "node scripts/sync-addon.js",
-    "test": "node test/map-parser.test.js && node test/store.test.js && node test/map-renderer.test.js && node test/security.test.js"
+    "test": "node test/map-parser.test.js && node test/store.test.js && node test/map-renderer.test.js && node test/security.test.js && node test/map-editor.test.js"
   },
   "engines": {
     "node": ">=18.0.0"

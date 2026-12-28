@@ -2,14 +2,24 @@ let currentState = null;
 let selectedRooms = new Set();
 let toastTimer = null;
 let mapViewer = null;
+let editorViewer = null;
 let loadedMapId = null;
+let loadedMapData = null;
+let savedMapsList = [];
+let editorMode = 'restricted'; // 'restricted' | 'rooms'
+let editorRestrictedTool = 'select';
+let editorRoomSubMode = 'rename'; // 'rename' | 'merge' | 'split'
+let editorMergeSelection = new Set();
+let editorSplitRoomId = null;
+let editorSplitLine = null;
+let editorFocusRoomId = null;
 let cloudHasSession = false;
 let pending2FAId = null;
 let qrPollingActive = false;
 let activeTab = 'control';
 
 function switchTab(tabName) {
-  const valid = ['control', 'history', 'alerts', 'settings'];
+  const valid = ['control', 'editor', 'history', 'alerts', 'settings'];
   const target = valid.includes(tabName) ? tabName : 'control';
   activeTab = target;
 
@@ -35,6 +45,16 @@ function switchTab(tabName) {
       if (mapViewer.map && !mapViewer._fittedOnce) {
         mapViewer.fitToView();
         mapViewer._fittedOnce = true;
+      }
+    });
+  }
+
+  if (target === 'editor' && editorViewer) {
+    requestAnimationFrame(() => {
+      editorViewer.resize();
+      if (editorViewer.map && !editorViewer._fittedOnce) {
+        editorViewer.fitToView();
+        editorViewer._fittedOnce = true;
       }
     });
   }
@@ -262,6 +282,7 @@ async function loadFloorplan(mapId = null) {
     const qs = mapId ? `?mapId=${encodeURIComponent(mapId)}` : '';
     const data = await api(`/api/map/data${qs}`);
     loadedMapId = data.mapId;
+    loadedMapData = data.cached && data.map ? data.map : null;
 
     if (data.cached && data.map) {
       $('mapEmpty').classList.add('hidden');
@@ -279,6 +300,8 @@ async function loadFloorplan(mapId = null) {
         : 'No cached map found';
       mapViewer.setMapData(null);
     }
+
+    syncEditorWithMap(data.mapId, loadedMapData);
   } catch (err) {
     $('mapMeta').textContent = `Map load error: ${err.message}`;
   }
@@ -287,11 +310,12 @@ async function loadFloorplan(mapId = null) {
 async function loadMapsAndRooms() {
   try {
     const data = await api('/api/maps');
+    savedMapsList = data.maps || [];
     const mapList = $('mapList');
-    if (!data.maps || data.maps.length === 0) {
+    if (!savedMapsList.length) {
       mapList.innerHTML = '<span class="muted">No saved maps found on robot.</span>';
     } else {
-      mapList.innerHTML = data.maps
+      mapList.innerHTML = savedMapsList
         .map(
           (m) => `
           <button class="pill-btn ${m.cur ? 'active' : ''}" data-map-id="${escapeHtml(m.id)}">
@@ -300,6 +324,7 @@ async function loadMapsAndRooms() {
         )
         .join('');
     }
+    renderEditorMapSelect(data.curMapId);
 
     const roomList = $('roomList');
     selectedRooms.clear();
@@ -713,6 +738,597 @@ function initMapViewer() {
     const file = e.dataTransfer?.files?.[0];
     if (file) importBinFile(file);
   });
+}
+
+// ===================== MAP EDITOR STUDIO =====================
+const EDITOR_ROOM_COLORS = [
+  '#3b82f6', '#10b981', '#a855f7', '#f59e0b', '#ec4899',
+  '#06b6d4', '#84cc16', '#f97316', '#6366f1', '#14b8a6',
+];
+
+function renderEditorMapSelect(activeMapId) {
+  const sel = $('editorMapSelect');
+  if (!sel) return;
+  if (!savedMapsList.length) {
+    sel.innerHTML = '<option value="">No maps</option>';
+    return;
+  }
+  const cur = activeMapId ?? loadedMapId;
+  sel.innerHTML = savedMapsList
+    .map((m) => {
+      const label = `${m.name || `Map ${m.id}`}${m.cur ? ' (Active)' : ''}`;
+      return `<option value="${escapeHtml(m.id)}" ${String(m.id) === String(cur) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    })
+    .join('');
+
+  const curEntry = savedMapsList.find((m) => String(m.id) === String(cur));
+  if (curEntry && $('renameMapInput') && document.activeElement !== $('renameMapInput')) {
+    $('renameMapInput').value = curEntry.name || '';
+  }
+}
+
+function updateEditorMeta(mapId, map) {
+  if (!map) {
+    $('editorMeta').textContent = mapId
+      ? `Map #${mapId} not cached locally yet`
+      : 'No cached map found';
+    return;
+  }
+  const walls = editorViewer ? editorViewer.editWalls.length : (map.virtualWalls || []).length;
+  const nogo = editorViewer ? editorViewer.editNoGo.length : (map.noGoAreas || []).length;
+  const nomop = editorViewer ? editorViewer.editNoMop.length : (map.noMopAreas || []).length;
+  const rooms = (map.rooms || []).length;
+  $('editorMeta').textContent = `Map #${mapId} • ${walls} wall${walls === 1 ? '' : 's'} • ${nogo} no-go • ${nomop} no-mop • ${rooms} room${rooms === 1 ? '' : 's'}`;
+}
+
+function syncEditorWithMap(mapId, map) {
+  if (!editorViewer) return;
+  const preserveEdits = !!(
+    editorViewer.dirty &&
+    editorViewer._lastMapId !== undefined &&
+    String(editorViewer._lastMapId) === String(mapId)
+  );
+  editorViewer._lastMapId = mapId;
+
+  if (map) {
+    $('editorEmpty').classList.add('hidden');
+    editorViewer.setMapData(map, [], null, preserveEdits);
+    editorViewer._fittedOnce = activeTab === 'editor';
+  } else {
+    $('editorEmpty').classList.remove('hidden');
+    editorViewer.setMapData(null);
+  }
+  editorMergeSelection.clear();
+  editorSplitLine = null;
+  editorFocusRoomId = null;
+  if (map?.rooms?.length) {
+    if (!map.rooms.some((r) => Number(r.id) === Number(editorSplitRoomId))) {
+      editorSplitRoomId = Number(map.rooms[0].id);
+    }
+  } else {
+    editorSplitRoomId = null;
+  }
+  renderEditorMapSelect(mapId);
+  renderEditorRoomsUI();
+  updateEditorSplitUI();
+  updateEditorCanvasRoomHighlight();
+  updateEditorMeta(mapId, map);
+}
+
+function setEditorMode(mode) {
+  editorMode = mode === 'rooms' ? 'rooms' : 'restricted';
+  $('editorModeTabs')
+    .querySelectorAll('button')
+    .forEach((b) => b.classList.toggle('active', b.dataset.editorMode === editorMode));
+  $('editorRestrictedPanel').classList.toggle('hidden', editorMode !== 'restricted');
+  $('editorRoomsPanel').classList.toggle('hidden', editorMode !== 'rooms');
+  applyEditorActiveTool();
+}
+
+function setEditorRestrictedTool(tool) {
+  editorRestrictedTool = tool;
+  $('editorToolGrid')
+    .querySelectorAll('[data-ed-tool]')
+    .forEach((b) => b.classList.toggle('active', b.dataset.edTool === tool));
+  if (editorMode === 'restricted') applyEditorActiveTool();
+}
+
+function setEditorRoomSubMode(sub) {
+  editorRoomSubMode = sub;
+  $('roomEditSubTabs')
+    .querySelectorAll('button')
+    .forEach((b) => b.classList.toggle('active', b.dataset.roomSub === sub));
+  $('roomRenameBox').classList.toggle('hidden', sub !== 'rename');
+  $('roomMergeBox').classList.toggle('hidden', sub !== 'merge');
+  $('roomSplitBox').classList.toggle('hidden', sub !== 'split');
+  if (editorMode === 'rooms') applyEditorActiveTool();
+  updateEditorCanvasRoomHighlight();
+}
+
+function applyEditorActiveTool() {
+  if (!editorViewer) return;
+  let tool = 'select';
+  let hint = '';
+
+  if (editorMode === 'restricted') {
+    tool = editorRestrictedTool;
+    const hints = {
+      select: 'Click any virtual wall or zone on the map to select it. Drag empty space to pan, scroll/pinch to zoom.',
+      'draw-wall': 'Drag on the floorplan to draw a red Virtual Wall line. Hold Shift + drag to pan.',
+      'draw-nogo': 'Drag on the floorplan to draw a red No-Go Zone rectangle. Hold Shift + drag to pan.',
+      'draw-nomop': 'Drag on the floorplan to draw a cyan No-Mop Zone rectangle. Hold Shift + drag to pan.',
+    };
+    hint = hints[tool] || '';
+  } else if (editorRoomSubMode === 'split') {
+    tool = 'room-split';
+    hint = 'Tap a room to choose it, then drag a golden dividing line across it to split. Hold Shift + drag to pan.';
+  } else {
+    tool = 'room-select';
+    hint =
+      editorRoomSubMode === 'merge'
+        ? 'Tap 2 or more adjacent rooms on the floorplan to select them for merging.'
+        : 'Tap any room on the floorplan to jump to its name input.';
+  }
+
+  editorViewer.setTool(tool);
+  $('editorHint').textContent = hint;
+}
+
+function updateEditorCanvasRoomHighlight() {
+  if (!editorViewer) return;
+  if (editorMode !== 'rooms') {
+    editorViewer.setSelectedRooms(new Set());
+    return;
+  }
+  if (editorRoomSubMode === 'merge') {
+    editorViewer.setSelectedRooms(editorMergeSelection);
+  } else if (editorRoomSubMode === 'split' && editorSplitRoomId !== null) {
+    editorViewer.setSelectedRooms(new Set([Number(editorSplitRoomId)]));
+  } else if (editorRoomSubMode === 'rename' && editorFocusRoomId !== null) {
+    editorViewer.setSelectedRooms(new Set([Number(editorFocusRoomId)]));
+  } else {
+    editorViewer.setSelectedRooms(new Set());
+  }
+}
+
+function polygonDimensions(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) return '0m × 0m';
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return `${(maxX - minX).toFixed(1)}m × ${(maxY - minY).toFixed(1)}m`;
+}
+
+function renderRestrictionsUI(state) {
+  const walls = state.virtualWalls || [];
+  const noGo = state.noGoAreas || [];
+  const noMop = state.noMopAreas || [];
+  const total = walls.length + noGo.length + noMop.length;
+
+  $('saveRestrictedBtn').disabled = !state.dirty;
+  $('revertRestrictedBtn').disabled = !state.dirty;
+  $('undoRestrictedBtn').disabled = !state.canUndo;
+  $('editorUnsavedBadge').classList.toggle('hidden', !state.dirty);
+  $('editorUnsavedDot').classList.toggle('hidden', !state.dirty);
+  $('restrictionsCountLabel').textContent = `Restrictions (${total})`;
+  updateEditorMeta(loadedMapId, loadedMapData);
+
+  const sel = state.selectedItem;
+  const selBar = $('selectedRestrictionBar');
+  if (sel) {
+    const labelMap = { wall: 'Virtual Wall', nogo: 'No-Go Zone', nomop: 'No-Mop Zone' };
+    $('selectedRestrictionLabel').textContent = `${labelMap[sel.kind] || 'Item'} #${sel.index + 1} selected`;
+    selBar.classList.remove('hidden');
+  } else {
+    selBar.classList.add('hidden');
+  }
+
+  const list = $('restrictionsList');
+  if (total === 0) {
+    list.innerHTML = '<div class="muted small">No virtual walls or restricted zones on this map.</div>';
+    return;
+  }
+
+  const rows = [];
+  walls.forEach((w, i) => {
+    const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1).toFixed(1);
+    const isSel = sel && sel.kind === 'wall' && sel.index === i;
+    rows.push(`
+      <div class="restriction-row ${isSel ? 'selected' : ''}" data-restr-kind="wall" data-restr-idx="${i}">
+        <div class="restriction-info">
+          <span class="restr-dot wall"></span>
+          <span>Virtual Wall #${i + 1} <span class="muted">• ${len}m</span></span>
+        </div>
+        <button class="icon-del-btn" data-del-kind="wall" data-del-idx="${i}" title="Delete">&times;</button>
+      </div>
+    `);
+  });
+  noGo.forEach((pts, i) => {
+    const isSel = sel && sel.kind === 'nogo' && sel.index === i;
+    rows.push(`
+      <div class="restriction-row ${isSel ? 'selected' : ''}" data-restr-kind="nogo" data-restr-idx="${i}">
+        <div class="restriction-info">
+          <span class="restr-dot nogo"></span>
+          <span>No-Go Zone #${i + 1} <span class="muted">• ${polygonDimensions(pts)}</span></span>
+        </div>
+        <button class="icon-del-btn" data-del-kind="nogo" data-del-idx="${i}" title="Delete">&times;</button>
+      </div>
+    `);
+  });
+  noMop.forEach((pts, i) => {
+    const isSel = sel && sel.kind === 'nomop' && sel.index === i;
+    rows.push(`
+      <div class="restriction-row ${isSel ? 'selected' : ''}" data-restr-kind="nomop" data-restr-idx="${i}">
+        <div class="restriction-info">
+          <span class="restr-dot nomop"></span>
+          <span>No-Mop Zone #${i + 1} <span class="muted">• ${polygonDimensions(pts)}</span></span>
+        </div>
+        <button class="icon-del-btn" data-del-kind="nomop" data-del-idx="${i}" title="Delete">&times;</button>
+      </div>
+    `);
+  });
+
+  list.innerHTML = rows.join('');
+}
+
+function renderEditorRoomsUI() {
+  const rooms = loadedMapData?.rooms || [];
+
+  // 1. Rename list
+  const renameList = $('roomRenameList');
+  if (!rooms.length) {
+    renameList.innerHTML = '<div class="muted small">No rooms found on this map.</div>';
+  } else {
+    renameList.innerHTML = rooms
+      .map((r) => {
+        const color = EDITOR_ROOM_COLORS[Number(r.id) % EDITOR_ROOM_COLORS.length];
+        const hl = Number(editorFocusRoomId) === Number(r.id) ? 'highlighted' : '';
+        return `
+          <div class="room-rename-row ${hl}" data-rename-room-row="${escapeHtml(r.id)}">
+            <span class="room-color-dot" style="background: ${color};"></span>
+            <span class="mono muted">#${escapeHtml(r.id)}</span>
+            <input type="text" maxlength="40" value="${escapeHtml(r.name)}" data-rename-input="${escapeHtml(r.id)}" />
+            <button class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:12px;" data-rename-save="${escapeHtml(r.id)}">Save</button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  // 2. Merge pills
+  const mergeList = $('roomMergeList');
+  if (!rooms.length) {
+    mergeList.innerHTML = '<span class="muted small">No rooms found.</span>';
+  } else {
+    mergeList.innerHTML = rooms
+      .map((r) => {
+        const active = editorMergeSelection.has(Number(r.id)) ? 'active' : '';
+        return `
+          <button class="pill-btn ${active}" data-merge-room-id="${escapeHtml(r.id)}">
+            ${escapeHtml(r.name)} <span class="muted">#${escapeHtml(r.id)}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+  const mergeBtn = $('mergeRoomsBtn');
+  mergeBtn.disabled = editorMergeSelection.size < 2;
+  mergeBtn.textContent =
+    editorMergeSelection.size >= 2
+      ? `Merge ${editorMergeSelection.size} Selected Rooms`
+      : 'Merge Selected Rooms';
+
+  // 3. Split select
+  const splitSel = $('splitRoomSelect');
+  if (!rooms.length) {
+    splitSel.innerHTML = '<option value="">No rooms</option>';
+  } else {
+    splitSel.innerHTML = rooms
+      .map(
+        (r) =>
+          `<option value="${escapeHtml(r.id)}" ${Number(r.id) === Number(editorSplitRoomId) ? 'selected' : ''}>${escapeHtml(r.name)} (#${escapeHtml(r.id)})</option>`
+      )
+      .join('');
+  }
+}
+
+function updateEditorSplitUI() {
+  const box = $('splitLineStatus')?.parentElement;
+  const btn = $('splitRoomBtn');
+  if (editorSplitLine && editorSplitRoomId !== null) {
+    const dist = Math.hypot(editorSplitLine.x2 - editorSplitLine.x1, editorSplitLine.y2 - editorSplitLine.y1).toFixed(2);
+    $('splitLineStatus').textContent = `Line ready (${dist}m): (${editorSplitLine.x1.toFixed(2)}, ${editorSplitLine.y1.toFixed(2)}) → (${editorSplitLine.x2.toFixed(2)}, ${editorSplitLine.y2.toFixed(2)})`;
+    box?.classList.add('ready');
+    btn.disabled = false;
+  } else {
+    $('splitLineStatus').textContent = 'No split line drawn yet. Drag across the selected room on the map.';
+    box?.classList.remove('ready');
+    btn.disabled = true;
+  }
+}
+
+function initEditorViewer() {
+  editorViewer = new window.MapViewer($('editorCanvas'), {
+    editorMode: true,
+    onHover: (w) => {
+      $('editorCoords').textContent = `x: ${w.x.toFixed(2)}m, y: ${w.y.toFixed(2)}m`;
+    },
+    onEditorChange: (state) => {
+      renderRestrictionsUI(state);
+    },
+    onSplitLineChange: (line) => {
+      editorSplitLine = line;
+      updateEditorSplitUI();
+    },
+    onRoomToggle: (roomId) => {
+      const id = Number(roomId);
+      if (editorMode !== 'rooms') return;
+      if (editorRoomSubMode === 'merge') {
+        if (editorMergeSelection.has(id)) editorMergeSelection.delete(id);
+        else editorMergeSelection.add(id);
+        renderEditorRoomsUI();
+        updateEditorCanvasRoomHighlight();
+      } else if (editorRoomSubMode === 'split') {
+        editorSplitRoomId = id;
+        renderEditorRoomsUI();
+        updateEditorSplitUI();
+        updateEditorCanvasRoomHighlight();
+      } else if (editorRoomSubMode === 'rename') {
+        editorFocusRoomId = id;
+        renderEditorRoomsUI();
+        updateEditorCanvasRoomHighlight();
+        const inp = $('roomRenameList').querySelector(`[data-rename-input="${id}"]`);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      }
+    },
+  });
+
+  // Sub-mode tabs (Restricted Areas vs Rooms & Map)
+  $('editorModeTabs')
+    .querySelectorAll('button')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => setEditorMode(btn.dataset.editorMode));
+    });
+
+  // Restricted area drawing tools
+  $('editorToolGrid')
+    .querySelectorAll('[data-ed-tool]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => setEditorRestrictedTool(btn.dataset.edTool));
+    });
+
+  // Room sub-mode tabs (Rename / Merge / Split)
+  $('roomEditSubTabs')
+    .querySelectorAll('button')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => setEditorRoomSubMode(btn.dataset.roomSub));
+    });
+
+  $('editorFitBtn').addEventListener('click', () => editorViewer.fitToView());
+  $('editorSyncBtn').addEventListener('click', handleCloudSyncClick);
+  $('editorEmptySyncBtn').addEventListener('click', handleCloudSyncClick);
+
+  $('editorMapSelect').addEventListener('change', async (e) => {
+    const mapId = Number(e.target.value);
+    if (!mapId) return;
+    if (editorViewer.dirty && !confirm('You have unsaved restricted area edits. Discard them and switch map?')) {
+      renderEditorMapSelect(loadedMapId);
+      return;
+    }
+    try {
+      await api('/api/maps/select', 'POST', { mapId });
+      showToast(`Switched active map to #${mapId}`);
+      setTimeout(loadMapsAndRooms, 600);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Save / Undo / Revert / Delete restricted areas
+  $('saveRestrictedBtn').addEventListener('click', async () => {
+    const btn = $('saveRestrictedBtn');
+    const payload = editorViewer.getEditableRestrictions();
+    btn.disabled = true;
+    btn.textContent = 'Saving...';
+    try {
+      await api('/api/map/restricted', 'POST', {
+        mapId: loadedMapId,
+        ...payload,
+      });
+      editorViewer.markClean();
+      showToast('Restricted areas saved to robot!');
+      await loadFloorplan(loadedMapId);
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`, true);
+      btn.disabled = false;
+    } finally {
+      btn.textContent = 'Save to Robot';
+    }
+  });
+
+  $('undoRestrictedBtn').addEventListener('click', () => editorViewer.undoRestriction());
+  $('revertRestrictedBtn').addEventListener('click', () => {
+    if (!confirm('Revert all unsaved restricted area changes?')) return;
+    editorViewer.revertEdits();
+    showToast('Reverted unsaved changes');
+  });
+  $('deleteSelectedRestrBtn').addEventListener('click', () => editorViewer.deleteSelectedRestriction());
+  $('clearAllRestrBtn').addEventListener('click', () => {
+    if (!confirm('Remove all virtual walls, no-go zones, and no-mop zones? Click "Save to Robot" afterwards to apply.')) return;
+    editorViewer.clearAllRestrictions();
+  });
+
+  $('restrictionsList').addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-del-kind]');
+    if (delBtn) {
+      e.stopPropagation();
+      editorViewer.deleteRestriction(delBtn.dataset.delKind, Number(delBtn.dataset.delIdx));
+      return;
+    }
+    const row = e.target.closest('[data-restr-kind]');
+    if (row) {
+      editorViewer.selectRestriction(row.dataset.restrKind, Number(row.dataset.restrIdx));
+    }
+  });
+
+  // Keyboard Delete/Backspace shortcut when editing restricted areas
+  window.addEventListener('keydown', (e) => {
+    if (activeTab !== 'editor' || editorMode !== 'restricted') return;
+    if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && editorViewer?.selectedItem) {
+      e.preventDefault();
+      editorViewer.deleteSelectedRestriction();
+    }
+  });
+
+  // Room Rename delegation
+  $('roomRenameList').addEventListener('click', async (e) => {
+    const saveBtn = e.target.closest('[data-rename-save]');
+    if (saveBtn) {
+      const roomId = Number(saveBtn.dataset.renameSave);
+      const inp = $('roomRenameList').querySelector(`[data-rename-input="${roomId}"]`);
+      const name = inp ? inp.value.trim() : '';
+      if (!name) {
+        showToast('Enter a room name first', true);
+        return;
+      }
+      saveBtn.disabled = true;
+      try {
+        await api('/api/map/room/rename', 'POST', { mapId: loadedMapId, roomId, name });
+        showToast(`Renamed room #${roomId} to "${name}"`);
+        await loadMapsAndRooms();
+      } catch (err) {
+        showToast(`Rename failed: ${err.message}`, true);
+      } finally {
+        saveBtn.disabled = false;
+      }
+      return;
+    }
+    const row = e.target.closest('[data-rename-room-row]');
+    if (row) {
+      editorFocusRoomId = Number(row.dataset.renameRoomRow);
+      updateEditorCanvasRoomHighlight();
+    }
+  });
+
+  // Room Merge
+  $('roomMergeList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-merge-room-id]');
+    if (!btn) return;
+    const id = Number(btn.dataset.mergeRoomId);
+    if (editorMergeSelection.has(id)) editorMergeSelection.delete(id);
+    else editorMergeSelection.add(id);
+    renderEditorRoomsUI();
+    updateEditorCanvasRoomHighlight();
+  });
+
+  $('clearMergeBtn').addEventListener('click', () => {
+    editorMergeSelection.clear();
+    renderEditorRoomsUI();
+    updateEditorCanvasRoomHighlight();
+  });
+
+  $('mergeRoomsBtn').addEventListener('click', async () => {
+    const ids = Array.from(editorMergeSelection);
+    if (ids.length < 2) return;
+    if (!confirm(`Merge ${ids.length} rooms (#${ids.join(', #')}) into a single room on the robot?`)) return;
+    const btn = $('mergeRoomsBtn');
+    btn.disabled = true;
+    btn.textContent = 'Merging...';
+    try {
+      const res = await api('/api/map/room/merge', 'POST', { mapId: loadedMapId, roomIds: ids });
+      editorMergeSelection.clear();
+      if (res.resynced) {
+        showToast('Rooms merged & floorplan synced!');
+      } else {
+        showToast('Rooms merged on robot! Click Sync Cloud to refresh room boundaries.');
+      }
+      await loadMapsAndRooms();
+    } catch (err) {
+      showToast(`Merge failed: ${err.message}`, true);
+      renderEditorRoomsUI();
+    }
+  });
+
+  // Room Split
+  $('splitRoomSelect').addEventListener('change', (e) => {
+    editorSplitRoomId = Number(e.target.value);
+    updateEditorSplitUI();
+    updateEditorCanvasRoomHighlight();
+  });
+
+  $('clearSplitLineBtn').addEventListener('click', () => {
+    editorViewer.clearSplitLine();
+  });
+
+  $('splitRoomBtn').addEventListener('click', async () => {
+    if (editorSplitRoomId === null || !editorSplitLine) return;
+    const room = loadedMapData?.rooms?.find((r) => Number(r.id) === Number(editorSplitRoomId));
+    const roomLabel = room ? `${room.name} (#${room.id})` : `Room #${editorSplitRoomId}`;
+    if (!confirm(`Split ${roomLabel} along the drawn golden line?`)) return;
+    const btn = $('splitRoomBtn');
+    btn.disabled = true;
+    btn.textContent = 'Splitting...';
+    try {
+      const res = await api('/api/map/room/split', 'POST', {
+        mapId: loadedMapId,
+        roomId: editorSplitRoomId,
+        x1: editorSplitLine.x1,
+        y1: editorSplitLine.y1,
+        x2: editorSplitLine.x2,
+        y2: editorSplitLine.y2,
+      });
+      editorViewer.clearSplitLine();
+      if (res.resynced) {
+        showToast('Room split & floorplan synced!');
+      } else {
+        showToast('Room split on robot! Click Sync Cloud to refresh room boundaries.');
+      }
+      await loadMapsAndRooms();
+    } catch (err) {
+      showToast(`Split failed: ${err.message}`, true);
+    } finally {
+      btn.textContent = 'Split Room';
+      updateEditorSplitUI();
+    }
+  });
+
+  // Rename & Delete Map
+  $('renameMapBtn').addEventListener('click', async () => {
+    const name = $('renameMapInput').value.trim();
+    if (!loadedMapId || !name) {
+      showToast('Enter a map name first', true);
+      return;
+    }
+    try {
+      await api('/api/map/rename', 'POST', { mapId: loadedMapId, name });
+      showToast(`Renamed map to "${name}"`);
+      await loadMapsAndRooms();
+    } catch (err) {
+      showToast(`Rename failed: ${err.message}`, true);
+    }
+  });
+
+  $('deleteMapBtn').addEventListener('click', async () => {
+    if (!loadedMapId) return;
+    if (!confirm(`Permanently delete Map #${loadedMapId} from the robot and local cache?`)) return;
+    try {
+      await api('/api/map/delete', 'POST', { mapId: loadedMapId });
+      showToast(`Deleted Map #${loadedMapId}`);
+      await loadMapsAndRooms();
+    } catch (err) {
+      showToast(`Delete failed: ${err.message}`, true);
+    }
+  });
+
+  applyEditorActiveTool();
 }
 
 function wireEvents() {
@@ -1321,6 +1937,7 @@ function startStream() {
 }
 
 initMapViewer();
+initEditorViewer();
 wireEvents();
 const savedTab = (() => {
   try { return localStorage.getItem('s10_active_tab'); } catch (_) { return null; }

@@ -220,6 +220,96 @@ function parseCurPathArray(rawVal, startIndex = 0) {
   return { firstPoseId, points };
 }
 
+const RESTRICT_COORD_LIMIT = 50;
+const RESTRICT_MAX_ITEMS = 50;
+
+function assertValidCoord(val, label = 'coordinate') {
+  const n = Number(val);
+  if (!Number.isFinite(n) || Math.abs(n) > RESTRICT_COORD_LIMIT) {
+    throw new Error(`Invalid ${label}: must be a finite number within ±${RESTRICT_COORD_LIMIT}m`);
+  }
+  return n;
+}
+
+function normalizePolygonArea(area) {
+  if (Array.isArray(area)) {
+    if (area.length !== 4) {
+      throw new Error('Restricted area polygon must contain exactly 4 points');
+    }
+    return area.map((pt) => ({
+      x: assertValidCoord(pt?.x, 'area x'),
+      y: assertValidCoord(pt?.y, 'area y'),
+    }));
+  }
+  if (area && typeof area === 'object') {
+    const x1 = assertValidCoord(area.x1, 'area x1');
+    const y1 = assertValidCoord(area.y1, 'area y1');
+    const x2 = assertValidCoord(area.x2, 'area x2');
+    const y2 = assertValidCoord(area.y2, 'area y2');
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+    // Matches IJAI RobotMap.proto counter-clockwise corner order
+    return [
+      { x: minX, y: maxY },
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: maxX, y: maxY },
+    ];
+  }
+  throw new Error('Invalid restricted area entry');
+}
+
+function normalizeRestrictedAreas({ virtualWalls = [], noGoAreas = [], noMopAreas = [] } = {}) {
+  if (!Array.isArray(virtualWalls) || !Array.isArray(noGoAreas) || !Array.isArray(noMopAreas)) {
+    throw new Error('virtualWalls, noGoAreas, and noMopAreas must be arrays');
+  }
+  const total = virtualWalls.length + noGoAreas.length + noMopAreas.length;
+  if (total > RESTRICT_MAX_ITEMS) {
+    throw new Error(`Too many restricted items (max ${RESTRICT_MAX_ITEMS})`);
+  }
+
+  const walls = virtualWalls.map((w) => {
+    const x1 = assertValidCoord(w?.x1, 'wall x1');
+    const y1 = assertValidCoord(w?.y1, 'wall y1');
+    const x2 = assertValidCoord(w?.x2, 'wall x2');
+    const y2 = assertValidCoord(w?.y2, 'wall y2');
+    if (Math.hypot(x2 - x1, y2 - y1) < 0.05) {
+      throw new Error('Virtual wall is too short (min 0.05m)');
+    }
+    return { x1, y1, x2, y2 };
+  });
+
+  const noGo = noGoAreas.map(normalizePolygonArea);
+  const noMop = noMopAreas.map(normalizePolygonArea);
+  return { virtualWalls: walls, noGoAreas: noGo, noMopAreas: noMop };
+}
+
+// Serialize IJAI P9.3 restrict-points JSON array string:
+// [count, "id_type_x1_y1_...", ...]
+// Types match RobotMap.proto DeviceAreaDataInfo.type: 2=virtual wall, 3=no-go area, 6=no-mop area
+function serializeRestrictPoints(input = {}) {
+  const { virtualWalls, noGoAreas, noMopAreas } = normalizeRestrictedAreas(input);
+  const fmt = (n) => Number(n).toFixed(3);
+  const items = [];
+  let idx = 1;
+
+  for (const w of virtualWalls) {
+    items.push(`${idx++}_2_${fmt(w.x1)}_${fmt(w.y1)}_${fmt(w.x2)}_${fmt(w.y2)}`);
+  }
+  for (const pts of noGoAreas) {
+    const coords = pts.flatMap((p) => [fmt(p.x), fmt(p.y)]).join('_');
+    items.push(`${idx++}_3_${coords}`);
+  }
+  for (const pts of noMopAreas) {
+    const coords = pts.flatMap((p) => [fmt(p.x), fmt(p.y)]).join('_');
+    items.push(`${idx++}_6_${coords}`);
+  }
+
+  return JSON.stringify([items.length, ...items]);
+}
+
 class S10Robot {
   constructor(miioClient) {
     this.miio = miioClient;
@@ -514,6 +604,75 @@ class S10Robot {
     }
   }
 
+  // Map Editing: Restricted Areas (Virtual Walls, No-Go Zones, No-Mop Zones)
+  // A9.6 set-virtual-wall: in=[P9.3 restrict-points], out=[7: map-id, 8: map-type, 9: timestamp]
+  async setRestrictedAreas({ virtualWalls = [], noGoAreas = [], noMopAreas = [] } = {}) {
+    const restrictStr = serializeRestrictPoints({ virtualWalls, noGoAreas, noMopAreas });
+    const res = await this.miio.action(9, 6, [{ piid: 3, value: restrictStr }]);
+    return { restrictStr, res };
+  }
+
+  // Map Editing: Rename Room (A10.7 rename-room)
+  async renameRoom(mapId, roomId, roomName) {
+    const cleanName = String(roomName ?? '').trim();
+    if (!cleanName) throw new Error('Room name cannot be empty');
+    return this.miio.action(10, 7, [
+      { piid: 6, value: Number(mapId) },
+      { piid: 9, value: Number(roomId) },
+      { piid: 10, value: cleanName },
+    ]);
+  }
+
+  // Map Editing: Merge Rooms (A10.8 arrange-room)
+  async mergeRooms(mapId, roomIds, lang = 'en') {
+    const ids = Array.isArray(roomIds) ? roomIds.map(Number).filter(Number.isFinite) : [];
+    if (ids.length < 2) throw new Error('Select at least 2 rooms to merge');
+    return this.miio.action(10, 8, [
+      { piid: 6, value: Number(mapId) },
+      { piid: 11, value: ids.join(',') },
+      { piid: 13, value: String(lang || 'en') },
+    ]);
+  }
+
+  // Map Editing: Split Room (A10.9 split-room)
+  async splitRoom(mapId, roomId, x1, y1, x2, y2, lang = 'en') {
+    const nums = [x1, y1, x2, y2].map(Number);
+    if (nums.some((n) => !Number.isFinite(n))) {
+      throw new Error('Valid numeric split line coordinates are required');
+    }
+    const splitPoints = `${nums[0].toFixed(3)},${nums[1].toFixed(3)}|${nums[2].toFixed(3)},${nums[3].toFixed(3)}`;
+    return this.miio.action(10, 9, [
+      { piid: 6, value: Number(mapId) },
+      { piid: 9, value: Number(roomId) },
+      { piid: 12, value: splitPoints },
+      { piid: 13, value: String(lang || 'en') },
+    ]);
+  }
+
+  // Map Management: Rename Map (A10.5 rename-map)
+  async renameMap(mapId, mapName) {
+    const cleanName = String(mapName ?? '').trim();
+    if (!cleanName) throw new Error('Map name cannot be empty');
+    return this.miio.action(10, 5, [
+      { piid: 6, value: Number(mapId) },
+      { piid: 8, value: cleanName },
+    ]);
+  }
+
+  // Map Management: Delete Map (A10.4 del-map)
+  async deleteMap(mapId) {
+    return this.miio.action(10, 4, [{ piid: 6, value: Number(mapId) }]);
+  }
+
+  // Map Management: Reset Current Map (A10.16 reset-map-ii, fallback A10.10 reset-map)
+  async resetMap() {
+    try {
+      return await this.miio.action(10, 16, []);
+    } catch (_) {
+      return this.miio.action(10, 10, []);
+    }
+  }
+
   // Raw MIoT passthrough
   rawGetProperties(props) {
     return this.miio.getProperties(props, 10);
@@ -547,4 +706,6 @@ module.exports = {
   DIRECTION_MAP,
   parseMultiPropWifiOwner,
   parseCurPathArray,
+  normalizeRestrictedAreas,
+  serializeRestrictPoints,
 };

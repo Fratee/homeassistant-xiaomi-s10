@@ -5,12 +5,13 @@ const os = require('os');
 const path = require('path');
 const { loadConfig, ROOT_DIR } = require('./config');
 const { MiioClient } = require('./miio');
-const { S10Robot } = require('./s10');
+const { S10Robot, normalizeRestrictedAreas } = require('./s10');
 const {
   decodeAndParseMap,
   saveCachedMap,
   loadCachedMap,
   listCachedMaps,
+  deleteCachedMap,
   sanitizeMapId,
 } = require('./map-parser');
 const {
@@ -580,6 +581,187 @@ function startServer() {
         const result = await robot.startPointClean(Number(x), Number(y));
         setTimeout(pollRobot, 400);
         return sendJson(res, 200, { ok: true, result });
+      }
+
+      // Map Editor: Save Restricted Areas (Virtual Walls, No-Go Zones, No-Mop Zones)
+      if (req.method === 'POST' && pathname === '/api/map/restricted') {
+        const body = await readBody(req);
+        const targetMapId = body.mapId ?? latestState.map?.curMapId;
+        if (targetMapId !== undefined && targetMapId !== null && !sanitizeMapId(targetMapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid mapId' });
+        }
+        let normalized;
+        try {
+          normalized = normalizeRestrictedAreas({
+            virtualWalls: body.virtualWalls ?? [],
+            noGoAreas: body.noGoAreas ?? [],
+            noMopAreas: body.noMopAreas ?? [],
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+
+        const result = await robot.setRestrictedAreas(normalized);
+
+        // Immediately update local cached floorplan so changes appear offline without cloud re-sync
+        if (targetMapId) {
+          const cached = loadCachedMap(cfg.dataDir, targetMapId);
+          if (cached) {
+            cached.virtualWalls = normalized.virtualWalls;
+            cached.noGoAreas = normalized.noGoAreas;
+            cached.noMopAreas = normalized.noMopAreas;
+            cached.parsedAt = Date.now();
+            saveCachedMap(cfg.dataDir, targetMapId, cached);
+          }
+        }
+        broadcast('map_updated', { mapId: Number(targetMapId) || targetMapId, kind: 'restricted' });
+        mqttBridge?.publishState(latestState, livePath, latestPose, true);
+        return sendJson(res, 200, { ok: true, mapId: Number(targetMapId) || targetMapId, ...normalized, result });
+      }
+
+      // Map Editor: Rename Room (A10.7)
+      if (req.method === 'POST' && pathname === '/api/map/room/rename') {
+        const body = await readBody(req);
+        const mapId = body.mapId ?? latestState.map?.curMapId;
+        const roomId = Number(body.roomId);
+        const name = String(body.name ?? '').trim();
+        if (!mapId || !sanitizeMapId(mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid mapId is required' });
+        }
+        if (!Number.isInteger(roomId) || roomId < 0 || roomId > 255) {
+          return sendJson(res, 400, { ok: false, error: 'Valid roomId is required' });
+        }
+        if (!name || name.length > 40) {
+          return sendJson(res, 400, { ok: false, error: 'Room name must be 1–40 characters' });
+        }
+
+        const result = await robot.renameRoom(mapId, roomId, name);
+        const cached = loadCachedMap(cfg.dataDir, mapId);
+        if (cached && Array.isArray(cached.rooms)) {
+          const room = cached.rooms.find((r) => Number(r.id) === roomId);
+          if (room) {
+            room.name = name;
+            cached.parsedAt = Date.now();
+            saveCachedMap(cfg.dataDir, mapId, cached);
+          }
+        }
+        if (mqttBridge) mqttBridge.discoveredRoomsKey = '';
+        broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'room_rename', roomId, name });
+        mqttBridge?.publishState(latestState, livePath, latestPose, true);
+        return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, roomId, name, result });
+      }
+
+      // Helper for room merge/split: auto-resync map pixels if a cloud session is saved
+      const maybeAutoResyncMap = async (mapId) => {
+        const session = loadCloudSession(cfg.dataDir);
+        if (!session || !session.serviceToken) return { resynced: false, needsResync: true };
+        try {
+          await new Promise((r) => setTimeout(r, 1500));
+          const cloud = new XiaomiCloudClient(session);
+          const syncRes = await syncMapsFromCloud({
+            robot,
+            dataDir: cfg.dataDir,
+            cloudClient: cloud,
+            mapIds: [Number(mapId)],
+          });
+          if (syncRes.synced.length > 0) {
+            if (mqttBridge) mqttBridge.discoveredRoomsKey = '';
+            broadcast('map_updated', { synced: syncRes.synced });
+            mqttBridge?.publishState(latestState, livePath, latestPose, true);
+            return { resynced: true, needsResync: false };
+          }
+        } catch (_) {
+          // non-fatal; user can still click Sync from Cloud manually
+        }
+        return { resynced: false, needsResync: true };
+      };
+
+      // Map Editor: Merge Rooms (A10.8)
+      if (req.method === 'POST' && pathname === '/api/map/room/merge') {
+        const body = await readBody(req);
+        const mapId = body.mapId ?? latestState.map?.curMapId;
+        const roomIds = Array.isArray(body.roomIds)
+          ? Array.from(new Set(body.roomIds.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 255)))
+          : [];
+        if (!mapId || !sanitizeMapId(mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid mapId is required' });
+        }
+        if (roomIds.length < 2) {
+          return sendJson(res, 400, { ok: false, error: 'Select at least 2 distinct rooms to merge' });
+        }
+
+        const result = await robot.mergeRooms(mapId, roomIds, body.lang || 'en');
+        const syncState = await maybeAutoResyncMap(mapId);
+        broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'room_merge' });
+        return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, roomIds, result, ...syncState });
+      }
+
+      // Map Editor: Split Room (A10.9)
+      if (req.method === 'POST' && pathname === '/api/map/room/split') {
+        const body = await readBody(req);
+        const mapId = body.mapId ?? latestState.map?.curMapId;
+        const roomId = Number(body.roomId);
+        const x1 = Number(body.x1);
+        const y1 = Number(body.y1);
+        const x2 = Number(body.x2);
+        const y2 = Number(body.y2);
+        if (!mapId || !sanitizeMapId(mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid mapId is required' });
+        }
+        if (!Number.isInteger(roomId) || roomId < 0 || roomId > 255) {
+          return sendJson(res, 400, { ok: false, error: 'Valid roomId is required' });
+        }
+        if (![x1, y1, x2, y2].every((n) => Number.isFinite(n) && Math.abs(n) <= 50)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid numeric split line coordinates are required' });
+        }
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.1) {
+          return sendJson(res, 400, { ok: false, error: 'Split line is too short (draw across the room)' });
+        }
+
+        const result = await robot.splitRoom(mapId, roomId, x1, y1, x2, y2, body.lang || 'en');
+        const syncState = await maybeAutoResyncMap(mapId);
+        broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'room_split' });
+        return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, roomId, result, ...syncState });
+      }
+
+      // Map Management: Rename Map (A10.5)
+      if (req.method === 'POST' && pathname === '/api/map/rename') {
+        const body = await readBody(req);
+        const mapId = body.mapId ?? latestState.map?.curMapId;
+        const name = String(body.name ?? '').trim();
+        if (!mapId || !sanitizeMapId(mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid mapId is required' });
+        }
+        if (!name || name.length > 40) {
+          return sendJson(res, 400, { ok: false, error: 'Map name must be 1–40 characters' });
+        }
+
+        const result = await robot.renameMap(mapId, name);
+        const cached = loadCachedMap(cfg.dataDir, mapId);
+        if (cached && Array.isArray(cached.mapInfo)) {
+          const entry = cached.mapInfo.find((m) => Number(m.mapHeadId) === Number(mapId));
+          if (entry) {
+            entry.mapName = name;
+            cached.parsedAt = Date.now();
+            saveCachedMap(cfg.dataDir, mapId, cached);
+          }
+        }
+        broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'map_rename', name });
+        return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, name, result });
+      }
+
+      // Map Management: Delete Map (A10.4)
+      if (req.method === 'POST' && pathname === '/api/map/delete') {
+        const body = await readBody(req);
+        const mapId = body.mapId;
+        if (!mapId || !sanitizeMapId(mapId)) {
+          return sendJson(res, 400, { ok: false, error: 'Valid mapId is required' });
+        }
+        const result = await robot.deleteMap(mapId);
+        deleteCachedMap(cfg.dataDir, mapId);
+        broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'map_delete' });
+        setTimeout(pollRobot, 500);
+        return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, result });
       }
 
       // Optional Xiaomi Cloud session status (never exposes secrets)

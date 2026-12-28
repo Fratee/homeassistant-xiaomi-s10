@@ -426,6 +426,23 @@ function listCachedMaps(dataDir) {
     .map((f) => f.replace(/\.json$/, ''));
 }
 
+function deleteCachedMap(dataDir, mapId) {
+  const idStr = sanitizeMapId(mapId);
+  if (!idStr) return false;
+  const { mapsDir, rawDir } = getMapsDir(dataDir);
+  const jsonPath = path.resolve(mapsDir, `${idStr}.json`);
+  const rawPath = path.resolve(rawDir, `${idStr}.bin`);
+  let deleted = false;
+  if (jsonPath.startsWith(mapsDir + path.sep) && fs.existsSync(jsonPath)) {
+    fs.unlinkSync(jsonPath);
+    deleted = true;
+  }
+  if (rawPath.startsWith(rawDir + path.sep) && fs.existsSync(rawPath)) {
+    fs.unlinkSync(rawPath);
+  }
+  return deleted;
+}
+
 module.exports = {
   RobotMapType,
   genMd5Key,
@@ -439,6 +456,7 @@ module.exports = {
   saveCachedMap,
   loadCachedMap,
   listCachedMaps,
+  deleteCachedMap,
   sanitizeMapId,
   isEncryptKeyTypeHexModel,
 };

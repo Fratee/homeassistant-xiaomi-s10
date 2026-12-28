@@ -26,6 +26,9 @@
     <!-- Primary Tab Navigation -->
     <nav class="tabbar" id="tabBar" role="tablist">
       <button class="tab-btn active" data-tab="control" role="tab" aria-selected="true">Control</button>
+      <button class="tab-btn" data-tab="editor" role="tab" aria-selected="false">
+        Map Editor <span class="tab-dot hidden" id="editorUnsavedDot" title="Unsaved changes"></span>
+      </button>
       <button class="tab-btn" data-tab="history" role="tab" aria-selected="false">
         History <span class="tab-pill muted-pill hidden" id="historyTabCount">0</span>
       </button>
@@ -190,7 +193,162 @@
       </section>
     </main>
 
-    <!-- ===================== TAB 2: HISTORY ===================== -->
+    <!-- ===================== TAB 2: MAP EDITOR ===================== -->
+    <section class="tab-pane" id="pane-editor" data-pane="editor">
+      <div class="card editor-card">
+        <div class="card-header-row map-header">
+          <div>
+            <h2>Map Editor</h2>
+            <div class="meta" id="editorMeta">Select a tool to edit restricted areas or rooms</div>
+          </div>
+          <div class="map-header-actions">
+            <select id="editorMapSelect" class="editor-map-select" title="Select map to edit"></select>
+            <button class="btn btn-ghost btn-sm" id="editorFitBtn">Fit View</button>
+            <button class="btn btn-secondary btn-sm" id="editorSyncBtn">Sync Cloud</button>
+          </div>
+        </div>
+
+        <div class="editor-mode-bar">
+          <div class="segmented" id="editorModeTabs">
+            <button class="active" data-editor-mode="restricted">Restricted Areas</button>
+            <button data-editor-mode="rooms">Rooms &amp; Map</button>
+          </div>
+          <span class="chip hidden" id="editorUnsavedBadge">Unsaved Changes</span>
+        </div>
+
+        <div class="editor-layout">
+          <!-- Left: Interactive Editor Canvas -->
+          <div class="editor-stage-wrap">
+            <div class="map-stage editor-stage" id="editorStage">
+              <canvas id="editorCanvas"></canvas>
+              <div class="map-empty hidden" id="editorEmpty">
+                <div class="map-empty-title">No Cached Floorplan Yet</div>
+                <p class="muted small">
+                  Sync your floorplan once from Xiaomi Cloud or import a <code>.bin</code> map file before editing barriers and rooms.
+                </p>
+                <div class="action-row" style="justify-content: center;">
+                  <button class="btn btn-primary btn-sm" id="editorEmptySyncBtn">Sync Map from Cloud</button>
+                </div>
+              </div>
+            </div>
+            <div class="editor-footer">
+              <span class="muted small" id="editorHint">Click any barrier on the map to select it, or choose a drawing tool on the right.</span>
+              <span class="mono muted" id="editorCoords">--</span>
+            </div>
+          </div>
+
+          <!-- Right: Contextual Tools Sidebar -->
+          <aside class="editor-sidebar">
+            <!-- Mode A: Restricted Areas -->
+            <div id="editorRestrictedPanel">
+              <div class="label">Drawing Tool</div>
+              <div class="editor-tool-grid" id="editorToolGrid">
+                <button class="tool-card active" data-ed-tool="select">
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 3l5.5 13 2-5 5-2L4 3z" />
+                  </svg>
+                  <span>Select / Pan</span>
+                </button>
+                <button class="tool-card" data-ed-tool="draw-wall">
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 3">
+                    <line x1="3" y1="16" x2="17" y2="4" />
+                  </svg>
+                  <span>Virtual Wall</span>
+                </button>
+                <button class="tool-card" data-ed-tool="draw-nogo">
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="rgba(239,68,68,0.22)" stroke="#ef4444" stroke-width="1.8">
+                    <rect x="3" y="4" width="14" height="12" rx="2" />
+                    <line x1="5" y1="14" x2="15" y2="6" />
+                  </svg>
+                  <span>No-Go Zone</span>
+                </button>
+                <button class="tool-card" data-ed-tool="draw-nomop">
+                  <svg viewBox="0 0 20 20" width="18" height="18" fill="rgba(6,182,212,0.2)" stroke="#22d3ee" stroke-width="1.8">
+                    <rect x="3" y="4" width="14" height="12" rx="2" />
+                    <path d="M10 7c1.6 2 2.4 3.2 2.4 4.2a2.4 2.4 0 0 1-4.8 0C7.6 10.2 8.4 9 10 7z" fill="none" />
+                  </svg>
+                  <span>No-Mop Zone</span>
+                </button>
+              </div>
+
+              <div class="editor-save-row">
+                <button class="btn btn-primary btn-sm" id="saveRestrictedBtn" disabled>Save to Robot</button>
+                <button class="btn btn-ghost btn-sm" id="undoRestrictedBtn" disabled>Undo</button>
+                <button class="btn btn-ghost btn-sm" id="revertRestrictedBtn" disabled>Revert</button>
+              </div>
+
+              <div class="selected-banner hidden" id="selectedRestrictionBar">
+                <span id="selectedRestrictionLabel">Selected item</span>
+                <button class="btn btn-danger btn-sm" id="deleteSelectedRestrBtn">Delete</button>
+              </div>
+
+              <div class="label-row" style="margin-top: 12px;">
+                <span class="label" style="margin: 0;" id="restrictionsCountLabel">Restrictions (0)</span>
+                <button class="btn-link" id="clearAllRestrBtn">Clear All</button>
+              </div>
+              <div class="restrictions-list" id="restrictionsList">
+                <div class="muted small">No virtual walls or restricted zones on this map.</div>
+              </div>
+            </div>
+
+            <!-- Mode B: Rooms & Map Management -->
+            <div id="editorRoomsPanel" class="hidden">
+              <div class="segmented" id="roomEditSubTabs" style="margin-bottom: 12px;">
+                <button class="active" data-room-sub="rename">Rename</button>
+                <button data-room-sub="merge">Merge</button>
+                <button data-room-sub="split">Split</button>
+              </div>
+
+              <!-- Sub 1: Rename Rooms -->
+              <div id="roomRenameBox">
+                <p class="muted small">Click a room on the map or edit a name below, then click Save.</p>
+                <div class="room-rename-list" id="roomRenameList">
+                  <div class="muted small">No rooms loaded yet.</div>
+                </div>
+              </div>
+
+              <!-- Sub 2: Merge Rooms -->
+              <div id="roomMergeBox" class="hidden">
+                <p class="muted small">Select 2 or more adjacent rooms on the map or below to combine them into one room.</p>
+                <div class="room-list" id="roomMergeList" style="margin-bottom: 12px;"></div>
+                <div class="action-row compact" style="margin-top: 0;">
+                  <button class="btn btn-primary btn-sm" id="mergeRoomsBtn" disabled>Merge Selected Rooms</button>
+                  <button class="btn btn-ghost btn-sm" id="clearMergeBtn">Clear</button>
+                </div>
+              </div>
+
+              <!-- Sub 3: Split Room -->
+              <div id="roomSplitBox" class="hidden">
+                <p class="muted small">1. Choose the room to divide (or tap it on the map). 2. Drag a dividing line across it.</p>
+                <label style="display: block; margin-bottom: 10px;">
+                  <span class="label">Room to Split</span>
+                  <select id="splitRoomSelect" class="editor-input"></select>
+                </label>
+                <div class="split-status-box">
+                  <div class="small" id="splitLineStatus">No split line drawn yet. Drag across the room on the map.</div>
+                </div>
+                <div class="action-row compact">
+                  <button class="btn btn-primary btn-sm" id="splitRoomBtn" disabled>Split Room</button>
+                  <button class="btn btn-ghost btn-sm" id="clearSplitLineBtn">Clear Line</button>
+                </div>
+              </div>
+
+              <!-- Map Management Footer -->
+              <div class="editor-divider">
+                <div class="label">Map Management</div>
+                <div class="webhook-row" style="margin-top: 0; margin-bottom: 10px;">
+                  <input type="text" id="renameMapInput" class="editor-input" maxlength="40" placeholder="Map name" />
+                  <button class="btn btn-secondary btn-sm" id="renameMapBtn">Rename</button>
+                </div>
+                <button class="btn btn-danger btn-sm" id="deleteMapBtn" style="width: 100%;">Delete Active Map</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 3: HISTORY ===================== -->
     <section class="tab-pane" id="pane-history" data-pane="history">
       <div class="card" id="historyCard">
         <div class="card-header-row">
