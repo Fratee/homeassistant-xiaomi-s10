@@ -74,6 +74,7 @@
 
         <div class="action-row">
           <button class="btn btn-primary" data-action="start">Start Clean</button>
+          <button class="btn btn-secondary" data-action="edge">Edge Clean</button>
           <button class="btn btn-secondary" data-action="stop">Pause / Stop</button>
           <button class="btn btn-secondary" data-action="dock">Return to Dock</button>
           <button class="btn btn-ghost" data-action="locate">Locate</button>
@@ -121,6 +122,10 @@
           <label class="toggle-row">
             <span>Carpet Boost</span>
             <input type="checkbox" id="carpetToggle" />
+          </label>
+          <label class="toggle-row">
+            <span>Carpet Avoidance</span>
+            <input type="checkbox" id="carpetAvoidToggle" />
           </label>
         </div>
       </section>
@@ -362,7 +367,12 @@
                   <input type="text" id="renameMapInput" class="editor-input" maxlength="40" placeholder="Map name" />
                   <button class="btn btn-secondary btn-sm" id="renameMapBtn">Rename</button>
                 </div>
-                <button class="btn btn-danger btn-sm" id="deleteMapBtn" style="width: 100%;">Delete Active Map</button>
+                <div class="editor-map-actions">
+                  <button class="btn btn-secondary btn-sm" id="buildNewMapBtn">Build New Map (Quick)</button>
+                  <button class="btn btn-ghost btn-sm" id="cleanBuildMapBtn">Clean &amp; Build Map</button>
+                  <button class="btn btn-danger btn-sm" id="resetMapBtn">Reset Current Map</button>
+                  <button class="btn btn-danger btn-sm" id="deleteMapBtn">Delete Active Map</button>
+                </div>
               </div>
             </div>
           </aside>
@@ -478,6 +488,14 @@
             </label>
             <button class="btn btn-secondary btn-sm" id="saveDndBtn">Save DND</button>
           </div>
+
+          <div class="editor-divider">
+            <div class="label">Calibration</div>
+            <div class="action-row compact" style="margin-top: 0; align-items: center;">
+              <button class="btn btn-secondary btn-sm" id="calibrateSensorsBtn">Calibrate Sensors</button>
+              <span class="muted small" style="margin: 0;">Place robot on a flat floor first.</span>
+            </div>
+          </div>
         </section>
 
         <!-- Manual Remote Control -->
@@ -500,6 +518,55 @@
           </div>
         </section>
       </div>
+
+      <!-- Voice Language & Custom Voice Packs -->
+      <section class="card">
+        <div class="card-header-row">
+          <div>
+            <h2>Voice Language &amp; Packs</h2>
+            <div class="meta" id="voicePackStatus">Language: --</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="refreshVoiceStatusBtn">Check Status</button>
+        </div>
+
+        <div class="webhook-row" style="margin-top: 0;">
+          <select id="voiceLangSelect" class="editor-input" style="max-width: 240px;">
+            <option value="en">English (en)</option>
+            <option value="it">Italian (it)</option>
+            <option value="de">German (de)</option>
+            <option value="fr">French (fr)</option>
+            <option value="es">Spanish (es)</option>
+            <option value="pt">Portuguese (pt)</option>
+            <option value="ru">Russian (ru)</option>
+            <option value="zh">Chinese (zh)</option>
+          </select>
+          <button class="btn btn-secondary btn-sm" id="saveVoiceLangBtn">Set Language</button>
+        </div>
+
+        <details class="sub-details">
+          <summary>Install Custom Voice Pack (URL + MD5)</summary>
+          <div class="form-stack" style="margin-top: 10px;">
+            <div class="grid-3">
+              <label>
+                <span class="label">Voice ID / Name</span>
+                <input type="text" id="voicePackId" class="editor-input" placeholder="e.g. en_custom" maxlength="64" />
+              </label>
+              <label>
+                <span class="label">Package URL (.tar.gz)</span>
+                <input type="text" id="voicePackUrl" class="editor-input" placeholder="https://example.com/voice.tar.gz" />
+              </label>
+              <label>
+                <span class="label">MD5 Checksum (32 hex)</span>
+                <input type="text" id="voicePackMd5" class="editor-input mono" placeholder="0123456789abcdef..." maxlength="32" />
+              </label>
+            </div>
+            <div class="action-row compact" style="margin-top: 0;">
+              <button class="btn btn-primary btn-sm" id="installVoicePackBtn">Download &amp; Install Pack</button>
+              <span class="muted small" id="voiceDownloadProgress" style="margin: 0;"></span>
+            </div>
+          </div>
+        </details>
+      </section>
 
       <!-- Map Sync, Cloud Privacy & Webhook -->
       <section class="card">

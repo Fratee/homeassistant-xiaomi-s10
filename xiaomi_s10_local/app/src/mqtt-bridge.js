@@ -335,10 +335,11 @@ class HaMqttBridge {
       });
     }
 
-    // 6. Switches (Double Clean, Carpet Boost)
+    // 6. Switches (Double Clean, Carpet Boost, Carpet Avoidance)
     const switches = [
       { id: 'repeat_clean', name: 'Double Clean (2x)', tpl: '{{ "ON" if value_json.repeatClean else "OFF" }}', icon: 'mdi:repeat' },
       { id: 'carpet_boost', name: 'Carpet Boost', tpl: '{{ "ON" if value_json.carpetBoost else "OFF" }}', icon: 'mdi:rug' },
+      { id: 'carpet_avoid', name: 'Carpet Avoidance', tpl: '{{ "ON" if value_json.carpetAvoid else "OFF" }}', icon: 'mdi:cancel' },
     ];
     for (const sw of switches) {
       this._pubDiscovery('switch', sw.id, {
@@ -369,6 +370,23 @@ class HaMqttBridge {
       unique_id: `${this.deviceSlug}_sync_map`,
       command_topic: this._topic('cmd/button/sync_map'),
       icon: 'mdi:cloud-download-outline',
+      entity_category: 'config',
+      availability_topic: avail,
+      device: dev,
+    });
+    this._pubDiscovery('button', 'edge_clean', {
+      name: 'Edge Clean',
+      unique_id: `${this.deviceSlug}_edge_clean`,
+      command_topic: this._topic('cmd/button/edge_clean'),
+      icon: 'mdi:border-outside',
+      availability_topic: avail,
+      device: dev,
+    });
+    this._pubDiscovery('button', 'calibrate_sensors', {
+      name: 'Calibrate Sensors',
+      unique_id: `${this.deviceSlug}_calibrate_sensors`,
+      command_topic: this._topic('cmd/button/calibrate_sensors'),
+      icon: 'mdi:compass-outline',
       entity_category: 'config',
       availability_topic: avail,
       device: dev,
@@ -591,6 +609,12 @@ class HaMqttBridge {
       return;
     }
 
+    if (sub === 'switch/carpet_avoid') {
+      await this.robot.setCarpetAvoid(payload === 'ON');
+      this.onActionDone?.();
+      return;
+    }
+
     if (sub === 'button/ack_alerts') {
       this.store?.acknowledgeNotification(null);
       this.publishAlertsAndHistory();
@@ -599,6 +623,19 @@ class HaMqttBridge {
 
     if (sub === 'button/sync_map') {
       await this.onSyncMap?.();
+      return;
+    }
+
+    if (sub === 'button/edge_clean') {
+      this.store?.noteCommandTrigger('edge');
+      await this.robot.startEdgeClean();
+      this.onActionDone?.();
+      return;
+    }
+
+    if (sub === 'button/calibrate_sensors') {
+      await this.robot.calibrateSensors();
+      this.onActionDone?.();
       return;
     }
 
@@ -656,6 +693,10 @@ class HaMqttBridge {
       } else if (action === 'goto' && Number.isFinite(Number(cmd.x)) && Number.isFinite(Number(cmd.y))) {
         this.store?.noteCommandTrigger('goto', { x: Number(cmd.x), y: Number(cmd.y) });
         await this.robot.startPointClean(Number(cmd.x), Number(cmd.y));
+        this.onActionDone?.();
+      } else if (action === 'edge_clean') {
+        this.store?.noteCommandTrigger('edge');
+        await this.robot.startEdgeClean();
         this.onActionDone?.();
       } else if (action === 'sync_map') {
         await this.onSyncMap?.();

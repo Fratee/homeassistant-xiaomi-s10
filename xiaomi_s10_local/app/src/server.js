@@ -278,6 +278,10 @@ function startServer() {
           taskLabel = `Zone Clean (${active.triggerMeta?.zoneCount || 1})`;
         } else if (active.trigger === 'goto') {
           taskLabel = 'Go-To Spot Clean';
+        } else if (active.trigger === 'edge') {
+          taskLabel = 'Edge Clean';
+        } else if (active.trigger === 'build_map') {
+          taskLabel = active.triggerMeta?.mode === 2 ? 'Clean & Build Map' : 'Quick Mapping';
         }
         latestState.activeTask = taskLabel;
       } else {
@@ -764,6 +768,60 @@ function startServer() {
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, result });
       }
 
+      // Map Management: Build New Map / Quick Mapping (A10.17 / A10.11)
+      if (req.method === 'POST' && pathname === '/api/map/build-new') {
+        const body = await readBody(req);
+        const mode = Number(body.mode) === 2 ? 2 : 1;
+        store.noteCommandTrigger('build_map', { mode });
+        const result = await robot.buildNewMap(mode);
+        setTimeout(pollRobot, 500);
+        return sendJson(res, 200, { ok: true, mode, result });
+      }
+
+      // Map Management: Reset Current Map (A10.16 / A10.10)
+      if (req.method === 'POST' && pathname === '/api/map/reset') {
+        const curMapId = latestState.map?.curMapId;
+        const result = await robot.resetMap();
+        if (curMapId) deleteCachedMap(cfg.dataDir, curMapId);
+        livePath = [];
+        pathCursor = 0;
+        latestPose = null;
+        broadcast('map_updated', { mapId: curMapId, kind: 'map_reset' });
+        setTimeout(pollRobot, 600);
+        return sendJson(res, 200, { ok: true, result });
+      }
+
+      // Voice Language & Custom Voice Packs (P7.21 + Service 14)
+      if (req.method === 'GET' && pathname === '/api/voice/status') {
+        const status = await robot.getVoiceStatus();
+        return sendJson(res, 200, {
+          ok: true,
+          curLang: latestState.curLang || null,
+          ...status,
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/voice/language') {
+        const { lang } = await readBody(req);
+        try {
+          const result = await robot.setLanguage(lang);
+          setTimeout(pollRobot, 400);
+          return sendJson(res, 200, { ok: true, lang: String(lang).trim(), result });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/voice/install') {
+        const { targetVoice, url: voiceUrl, md5 } = await readBody(req);
+        try {
+          const result = await robot.installVoicePack({ targetVoice, url: voiceUrl, md5 });
+          return sendJson(res, 200, { ok: true, targetVoice, result });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+
       // Optional Xiaomi Cloud session status (never exposes secrets)
       if (req.method === 'GET' && pathname === '/api/cloud/status') {
         const session = loadCloudSession(cfg.dataDir);
@@ -1037,6 +1095,13 @@ function startServer() {
             store.noteCommandTrigger('mop');
             result = await robot.startMopOnly();
             break;
+          case 'edge':
+            store.noteCommandTrigger('edge');
+            result = await robot.startEdgeClean();
+            break;
+          case 'calibrate':
+            result = await robot.calibrateSensors();
+            break;
           case 'dock':
             result = await robot.returnToDock();
             break;
@@ -1078,6 +1143,7 @@ function startServer() {
         if (body.mopRoute !== undefined) results.mopRoute = await robot.setMopRoute(body.mopRoute);
         if (body.repeatClean !== undefined) results.repeatClean = await robot.setRepeatClean(body.repeatClean);
         if (body.carpetBoost !== undefined) results.carpetBoost = await robot.setCarpetBoost(body.carpetBoost);
+        if (body.carpetAvoid !== undefined) results.carpetAvoid = await robot.setCarpetAvoid(body.carpetAvoid);
         if (body.volume !== undefined) results.volume = await robot.setVolume(body.volume);
         if (body.rememberMap !== undefined) results.rememberMap = await robot.setRememberMap(body.rememberMap);
         if (body.mapUploads !== undefined) results.mapUploads = await robot.setMapUploads(body.mapUploads);

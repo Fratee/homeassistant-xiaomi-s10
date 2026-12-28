@@ -47,10 +47,26 @@ async function run() {
 
   // 4. S10Robot MIoT action dispatch verification
   const calls = [];
+  const propSets = [];
   const mockMiio = {
     action: async (siid, aiid, inArgs) => {
       calls.push({ siid, aiid, inArgs });
+      if (siid === 14 && aiid === 2) {
+        return {
+          code: 0,
+          out: [
+            { piid: 1, value: 'en_custom' },
+            { piid: 2, value: 'en' },
+            { piid: 3, value: 0 },
+            { piid: 4, value: 100 },
+          ],
+        };
+      }
       return { code: 0, out: [] };
+    },
+    setProperties: async (props) => {
+      propSets.push(props);
+      return props.map((p) => ({ ...p, code: 0 }));
     },
   };
   const robot = new S10Robot(mockMiio);
@@ -114,6 +130,55 @@ async function run() {
     aiid: 4,
     inArgs: [{ piid: 6, value: 1760890149 }],
   });
+
+  await robot.buildNewMap(1);
+  assert.deepStrictEqual(calls[6], {
+    siid: 10,
+    aiid: 17,
+    inArgs: [{ piid: 14, value: 1 }],
+  });
+
+  await robot.resetMap();
+  assert.deepStrictEqual(calls[7], {
+    siid: 10,
+    aiid: 16,
+    inArgs: [],
+  });
+
+  await robot.startEdgeClean();
+  assert.deepStrictEqual(propSets[0], [{ siid: 2, piid: 8, value: 2 }]);
+  assert.deepStrictEqual(calls[8], { siid: 2, aiid: 1, inArgs: [] });
+
+  await robot.calibrateSensors();
+  assert.deepStrictEqual(calls[9], { siid: 7, aiid: 2, inArgs: [] });
+
+  await robot.setCarpetAvoid(true);
+  assert.deepStrictEqual(propSets[1], [{ siid: 7, piid: 47, value: 1 }]);
+  assert.strictEqual(robot._lastCarpetAvoid, true);
+
+  await robot.setLanguage('it');
+  assert.deepStrictEqual(propSets[2], [{ siid: 7, piid: 21, value: 'it' }]);
+
+  const voiceStatus = await robot.getVoiceStatus();
+  assert.strictEqual(voiceStatus.curVoice, 'en');
+  assert.strictEqual(voiceStatus.downloadProgress, 100);
+
+  await robot.installVoicePack({
+    targetVoice: 'en_custom',
+    url: 'https://example.com/voice.tar.gz',
+    md5: '0123456789abcdef0123456789abcdef',
+  });
+  assert.deepStrictEqual(calls[11], {
+    siid: 14,
+    aiid: 1,
+    inArgs: [
+      { piid: 1, value: 'en_custom' },
+      { piid: 5, value: 'https://example.com/voice.tar.gz' },
+      { piid: 6, value: '0123456789abcdef0123456789abcdef' },
+    ],
+  });
+  assert.throws(() => robot.installVoicePack({ targetVoice: 'x', url: 'ftp://bad', md5: '0123456789abcdef0123456789abcdef' }));
+  assert.throws(() => robot.installVoicePack({ targetVoice: 'x', url: 'https://example.com/v.tgz', md5: 'not-md5' }));
 
   // 5. deleteCachedMap safely deletes json + raw bin and rejects traversal
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 's10-editor-'));

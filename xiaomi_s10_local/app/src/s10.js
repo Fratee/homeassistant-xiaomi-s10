@@ -131,12 +131,16 @@ const STATUS_PROPERTIES = [
   { key: 'mopHours', siid: 7, piid: 15 },
   { key: 'cleaningTime', siid: 7, piid: 22 },
   { key: 'cleaningArea', siid: 7, piid: 23 },
+  { key: 'curLang', siid: 7, piid: 21 },
   { key: 'carpetBoost', siid: 7, piid: 44 },
   { key: 'multiPropVacuum', siid: 7, piid: 45 },
+  { key: 'carpetAvoid', siid: 7, piid: 47 },
   { key: 'mapEncrypt', siid: 7, piid: 55 },
   { key: 'rememberMap', siid: 10, piid: 1 },
   { key: 'curMapId', siid: 10, piid: 2 },
   { key: 'mapNum', siid: 10, piid: 3 },
+  { key: 'buildMapState', siid: 10, piid: 14 },
+  { key: 'hasNewMap', siid: 10, piid: 19 },
   { key: 'dndEnable', siid: 12, piid: 1 },
   { key: 'dndStartHour', siid: 12, piid: 2 },
   { key: 'dndStartMinute', siid: 12, piid: 3 },
@@ -313,6 +317,8 @@ function serializeRestrictPoints(input = {}) {
 class S10Robot {
   constructor(miioClient) {
     this.miio = miioClient;
+    // P7.47 carpet-avoid is write-only on some firmwares; track last written value as fallback
+    this._lastCarpetAvoid = null;
   }
 
   async getDeviceInfo() {
@@ -374,6 +380,11 @@ class S10Robot {
       mopRouteText: MOP_ROUTE_MAP[byKey.mopRoute] || null,
       repeatClean: byKey.repeatClean === 1,
       carpetBoost: byKey.carpetBoost === 1,
+      carpetAvoid:
+        byKey.carpetAvoid !== undefined
+          ? byKey.carpetAvoid === 1
+          : this._lastCarpetAvoid,
+      curLang: typeof byKey.curLang === 'string' ? byKey.curLang : null,
       doorState: byKey.doorState ?? null,
       doorStateText: DOOR_STATE_MAP[byKey.doorState] || null,
       clothState: byKey.clothState ?? null,
@@ -393,6 +404,8 @@ class S10Robot {
         curMapId: byKey.curMapId ?? null,
         mapNum: byKey.mapNum ?? 0,
         encrypted: byKey.mapEncrypt === 1,
+        buildMapState: byKey.buildMapState ?? 0,
+        hasNewMap: byKey.hasNewMap === 1,
         wifiSn,
         ownerId,
       },
@@ -426,6 +439,17 @@ class S10Robot {
 
   startMopOnly() {
     return this.miio.action(2, 6, []);
+  }
+
+  // Clean along the edges (P2.8 sweep-type = 2 Edge, then A2.1 start-sweep)
+  async startEdgeClean() {
+    await this.miio.setProperties([{ siid: 2, piid: 8, value: 2 }]);
+    return this.miio.action(2, 1, []);
+  }
+
+  // Sensor / IMU calibration (A7.2 set-calibration)
+  calibrateSensors() {
+    return this.miio.action(7, 2, []);
   }
 
   returnToDock() {
@@ -463,6 +487,59 @@ class S10Robot {
 
   setCarpetBoost(enabled) {
     return this.miio.setProperties([{ siid: 7, piid: 44, value: enabled ? 1 : 0 }]);
+  }
+
+  async setCarpetAvoid(enabled) {
+    const val = !!enabled;
+    const res = await this.miio.setProperties([{ siid: 7, piid: 47, value: val ? 1 : 0 }]);
+    this._lastCarpetAvoid = val;
+    return res;
+  }
+
+  // Voice language & custom voice packs (P7.21 cur-lang, Service 14 language)
+  setLanguage(lang) {
+    const clean = String(lang ?? '').trim();
+    if (!clean || clean.length > 32) throw new Error('Valid language code is required');
+    return this.miio.setProperties([{ siid: 7, piid: 21, value: clean }]);
+  }
+
+  async getVoiceStatus() {
+    const res = await this.miio.action(14, 2, []);
+    const out = Array.isArray(res?.out) ? res.out : [];
+    const byPiid = (p) => out.find((o) => o.piid === p)?.value ?? null;
+    return {
+      targetVoice: byPiid(1),
+      curVoice: byPiid(2),
+      downloadStatus: byPiid(3),
+      downloadProgress: byPiid(4),
+      raw: res,
+    };
+  }
+
+  installVoicePack({ targetVoice, url, md5 }) {
+    const voiceId = String(targetVoice ?? '').trim();
+    const urlStr = String(url ?? '').trim();
+    const md5Str = String(md5 ?? '').trim().toLowerCase();
+    if (!voiceId || voiceId.length > 64) {
+      throw new Error('Voice pack ID/name is required (max 64 chars)');
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(urlStr);
+    } catch (_) {
+      throw new Error('Valid voice pack URL is required');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('Voice pack URL must use http:// or https://');
+    }
+    if (!/^[a-f0-9]{32}$/.test(md5Str)) {
+      throw new Error('Valid 32-character hex MD5 checksum is required');
+    }
+    return this.miio.action(14, 1, [
+      { piid: 1, value: voiceId },
+      { piid: 5, value: urlStr },
+      { piid: 6, value: md5Str },
+    ]);
   }
 
   setVolume(volume) {
@@ -662,6 +739,17 @@ class S10Robot {
   // Map Management: Delete Map (A10.4 del-map)
   async deleteMap(mapId) {
     return this.miio.action(10, 4, [{ piid: 6, value: Number(mapId) }]);
+  }
+
+  // Map Management: Build New Map (A10.17 build-map-ii, fallback A10.11 build-new-map)
+  // P10.14 mode: 1 = Quick Mapping (Build), 2 = Clean & Build
+  async buildNewMap(mode = 1) {
+    const m = Number(mode) === 2 ? 2 : 1;
+    try {
+      return await this.miio.action(10, 17, [{ piid: 14, value: m }]);
+    } catch (_) {
+      return this.miio.action(10, 11, [{ piid: 14, value: m }]);
+    }
   }
 
   // Map Management: Reset Current Map (A10.16 reset-map-ii, fallback A10.10 reset-map)

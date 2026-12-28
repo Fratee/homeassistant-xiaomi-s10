@@ -397,6 +397,30 @@ class XiaomiS10Card extends HTMLElement {
           border-color: var(--s10-accent);
           color: #ffffff;
           box-shadow: 0 0 0 2px rgba(3, 169, 244, 0.3), var(--s10-overlay-shadow);
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .order-badge {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-width: 16px;
+          height: 16px;
+          padding: 0 4px;
+          border-radius: 999px;
+          font-size: 10px;
+          font-weight: 700;
+          line-height: 1;
+        }
+        .room-pill-overlay.selected .order-badge {
+          background: #ffffff;
+          color: #0277bd;
+        }
+        .room-chip.selected .order-badge {
+          background: var(--s10-accent);
+          color: #ffffff;
+          margin-right: 4px;
         }
         .labels-layer.pass-through .room-pill-overlay {
           pointer-events: none;
@@ -888,19 +912,27 @@ class XiaomiS10Card extends HTMLElement {
   }
 
   _syncRoomPills() {
+    const orderList = Array.from(this._selectedRooms);
     const labelsLayer = this.shadowRoot.getElementById('labelsLayer');
     if (labelsLayer) {
       labelsLayer.querySelectorAll('.room-pill-overlay').forEach((btn) => {
         const id = Number(btn.dataset.roomId);
-        const sel = this._selectedRooms.has(id);
+        const order = orderList.indexOf(id) + 1;
+        const sel = order > 0;
         btn.classList.toggle('selected', sel);
-        btn.textContent = sel ? `✓ ${btn.dataset.roomName}` : btn.dataset.roomName;
+        const nameEsc = this._esc(btn.dataset.roomName || '');
+        btn.innerHTML = sel ? `<span class="order-badge">${order}</span>${nameEsc}` : nameEsc;
       });
     }
     const row = this.shadowRoot.getElementById('roomsRow');
     if (row) {
       row.querySelectorAll('.room-chip').forEach((chip) => {
-        chip.classList.toggle('selected', this._selectedRooms.has(Number(chip.dataset.roomId)));
+        const id = Number(chip.dataset.roomId);
+        const order = orderList.indexOf(id) + 1;
+        const sel = order > 0;
+        chip.classList.toggle('selected', sel);
+        const nameEsc = this._esc(chip.dataset.roomName || chip.textContent);
+        chip.innerHTML = sel ? `<span class="order-badge">${order}</span>${nameEsc}` : nameEsc;
       });
     }
   }
@@ -1021,13 +1053,15 @@ class XiaomiS10Card extends HTMLElement {
     if (this._lastRoomsOverlayKey === key) return;
     this._lastRoomsOverlayKey = key;
 
+    const orderList = Array.from(this._selectedRooms);
     layer.innerHTML = rooms
       .map((r) => {
         const leftPct = ((r.px / meta.imgW) * 100).toFixed(3);
         const topPct = ((r.py / meta.imgH) * 100).toFixed(3);
-        const sel = this._selectedRooms.has(Number(r.id));
+        const order = orderList.indexOf(Number(r.id)) + 1;
+        const sel = order > 0;
         const nameEsc = this._esc(r.name);
-        return `<button class="room-pill-overlay ${sel ? 'selected' : ''}" data-room-id="${r.id}" data-room-name="${nameEsc}" style="left:${leftPct}%;top:${topPct}%;">${sel ? '✓ ' : ''}${nameEsc}</button>`;
+        return `<button class="room-pill-overlay ${sel ? 'selected' : ''}" data-room-id="${r.id}" data-room-name="${nameEsc}" style="left:${leftPct}%;top:${topPct}%;">${sel ? `<span class="order-badge">${order}</span>` : ''}${nameEsc}</button>`;
       })
       .join('');
     this._applyTransform();
@@ -1043,7 +1077,10 @@ class XiaomiS10Card extends HTMLElement {
     if (row.dataset.roomsKey !== key) {
       row.dataset.roomsKey = key;
       row.innerHTML = rooms
-        .map((r) => `<button class="room-chip" data-room-id="${r.id}">${this._esc(r.name)}</button>`)
+        .map((r) => {
+          const nameEsc = this._esc(r.name);
+          return `<button class="room-chip" data-room-id="${r.id}" data-room-name="${nameEsc}">${nameEsc}</button>`;
+        })
         .join('');
     }
     row.classList.remove('hidden');

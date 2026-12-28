@@ -130,11 +130,17 @@ function barClass(pct) {
 }
 
 function syncRoomSelectionUI() {
+  const orderList = Array.from(selectedRooms);
   $('roomList')
     .querySelectorAll('[data-room-id]')
     .forEach((btn) => {
       const id = Number(btn.dataset.roomId);
-      btn.classList.toggle('active', selectedRooms.has(id));
+      const order = orderList.indexOf(id) + 1;
+      const isSel = order > 0;
+      btn.classList.toggle('active', isSel);
+      const nameEsc = escapeHtml(btn.dataset.roomName || `Room ${id}`);
+      const badge = isSel ? `<span class="order-badge">${order}</span>` : '';
+      btn.innerHTML = `${badge}${nameEsc} <span class="muted">#${escapeHtml(id)}</span>`;
     });
   if (mapViewer) mapViewer.setSelectedRooms(selectedRooms);
   updateRoomButtons();
@@ -220,7 +226,26 @@ function renderState(s) {
 
   $('repeatToggle').checked = !!s.repeatClean;
   $('carpetToggle').checked = !!s.carpetBoost;
+  if (typeof s.carpetAvoid === 'boolean') {
+    $('carpetAvoidToggle').checked = s.carpetAvoid;
+  }
   $('rememberMapToggle').checked = !!s.map?.remember;
+
+  if (s.curLang) {
+    const langSel = $('voiceLangSelect');
+    if (document.activeElement !== langSel) {
+      if (!Array.from(langSel.options).some((o) => o.value === s.curLang)) {
+        const opt = document.createElement('option');
+        opt.value = s.curLang;
+        opt.textContent = s.curLang;
+        langSel.appendChild(opt);
+      }
+      langSel.value = s.curLang;
+    }
+    if (!$('voicePackStatus').dataset.loadedPack) {
+      $('voicePackStatus').textContent = `Current language: ${s.curLang}`;
+    }
+  }
 
   const volSlider = $('volumeSlider');
   if (document.activeElement !== volSlider && s.volume !== null) {
@@ -334,7 +359,7 @@ async function loadMapsAndRooms() {
       roomList.innerHTML = data.rooms
         .map(
           (r) => `
-          <button class="pill-btn" data-room-id="${escapeHtml(r.id)}">
+          <button class="pill-btn" data-room-id="${escapeHtml(r.id)}" data-room-name="${escapeHtml(r.name || `Room ${r.id}`)}">
             ${escapeHtml(r.name || `Room ${r.id}`)} <span class="muted">#${escapeHtml(r.id)}</span>
           </button>`
         )
@@ -855,7 +880,7 @@ function applyEditorActiveTool() {
   if (editorMode === 'restricted') {
     tool = editorRestrictedTool;
     const hints = {
-      select: 'Click any virtual wall or zone on the map to select it. Drag empty space to pan, scroll/pinch to zoom.',
+      select: 'Click any barrier to select it. Drag white handles to resize or drag its body to move. Drag empty space to pan.',
       'draw-wall': 'Drag on the floorplan to draw a red Virtual Wall line. Hold Shift + drag to pan.',
       'draw-nogo': 'Drag on the floorplan to draw a red No-Go Zone rectangle. Hold Shift + drag to pan.',
       'draw-nomop': 'Drag on the floorplan to draw a cyan No-Mop Zone rectangle. Hold Shift + drag to pan.',
@@ -1332,6 +1357,37 @@ function initEditorViewer() {
     }
   });
 
+  $('buildNewMapBtn').addEventListener('click', async () => {
+    if (!confirm('Start a quick-mapping run to build a new map without cleaning?')) return;
+    try {
+      await api('/api/map/build-new', 'POST', { mode: 1 });
+      showToast('Started quick-mapping run');
+    } catch (err) {
+      showToast(`Quick map failed: ${err.message}`, true);
+    }
+  });
+
+  $('cleanBuildMapBtn').addEventListener('click', async () => {
+    if (!confirm('Start a full cleaning run to build a new map?')) return;
+    try {
+      await api('/api/map/build-new', 'POST', { mode: 2 });
+      showToast('Started Clean & Build Map run');
+    } catch (err) {
+      showToast(`Build map failed: ${err.message}`, true);
+    }
+  });
+
+  $('resetMapBtn').addEventListener('click', async () => {
+    if (!confirm('Reset the active map on the robot? This clears all rooms and barriers on the current map.')) return;
+    try {
+      await api('/api/map/reset', 'POST', {});
+      showToast('Current map reset on robot');
+      await loadMapsAndRooms();
+    } catch (err) {
+      showToast(`Reset map failed: ${err.message}`, true);
+    }
+  });
+
   applyEditorActiveTool();
 }
 
@@ -1707,6 +1763,84 @@ function wireEvents() {
       showToast(`Carpet boost ${e.target.checked ? 'enabled' : 'disabled'}`);
     } catch (err) {
       showToast(err.message, true);
+    }
+  });
+
+  $('carpetAvoidToggle').addEventListener('change', async (e) => {
+    try {
+      await api('/api/settings', 'POST', { carpetAvoid: e.target.checked });
+      showToast(`Carpet avoidance ${e.target.checked ? 'enabled' : 'disabled'}`);
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(err.message, true);
+    }
+  });
+
+  $('calibrateSensorsBtn').addEventListener('click', async () => {
+    if (!confirm('Make sure the robot is placed on a flat surface before calibrating sensors. Continue?')) return;
+    try {
+      await api('/api/action', 'POST', { action: 'calibrate' });
+      showToast('Sensor calibration started');
+    } catch (err) {
+      showToast(`Calibration failed: ${err.message}`, true);
+    }
+  });
+
+  // Voice language & custom voice pack controls
+  const refreshVoiceStatus = async (showToastMsg = false) => {
+    try {
+      const res = await api('/api/voice/status');
+      const parts = [];
+      if (res.curLang) parts.push(`Language: ${res.curLang}`);
+      if (res.curVoice) parts.push(`Active pack: ${res.curVoice}`);
+      if (res.targetVoice && res.targetVoice !== res.curVoice) parts.push(`Target: ${res.targetVoice}`);
+      if (res.downloadProgress !== null && res.downloadProgress !== undefined) {
+        parts.push(`Progress: ${res.downloadProgress}%`);
+      }
+      $('voicePackStatus').textContent = parts.length ? parts.join(' • ') : 'Voice status ready';
+      $('voicePackStatus').dataset.loadedPack = '1';
+      if (res.downloadProgress !== null && res.downloadProgress !== undefined) {
+        $('voiceDownloadProgress').textContent = `Download status: ${res.downloadStatus ?? '--'} (${res.downloadProgress}%)`;
+      }
+      if (showToastMsg) showToast('Voice status updated');
+    } catch (err) {
+      if (showToastMsg) showToast(`Voice status error: ${err.message}`, true);
+    }
+  };
+
+  $('refreshVoiceStatusBtn').addEventListener('click', () => refreshVoiceStatus(true));
+
+  $('saveVoiceLangBtn').addEventListener('click', async () => {
+    const lang = $('voiceLangSelect').value;
+    try {
+      await api('/api/voice/language', 'POST', { lang });
+      showToast(`Voice language set to ${lang}`);
+      setTimeout(() => refreshVoiceStatus(false), 500);
+    } catch (err) {
+      showToast(`Language change failed: ${err.message}`, true);
+    }
+  });
+
+  $('installVoicePackBtn').addEventListener('click', async () => {
+    const targetVoice = $('voicePackId').value.trim();
+    const url = $('voicePackUrl').value.trim();
+    const md5 = $('voicePackMd5').value.trim();
+    if (!targetVoice || !url || !md5) {
+      showToast('Fill in Voice ID, Package URL, and MD5 checksum', true);
+      return;
+    }
+    if (!confirm(`Download and install voice pack "${targetVoice}" onto the robot?`)) return;
+    const btn = $('installVoicePackBtn');
+    btn.disabled = true;
+    try {
+      await api('/api/voice/install', 'POST', { targetVoice, url, md5 });
+      showToast(`Started installing voice pack "${targetVoice}"`);
+      $('voiceDownloadProgress').textContent = 'Download started — click Check Status to monitor progress.';
+      setTimeout(() => refreshVoiceStatus(false), 1500);
+    } catch (err) {
+      showToast(`Voice install failed: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
     }
   });
 

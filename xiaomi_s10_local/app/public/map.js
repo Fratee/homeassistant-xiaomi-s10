@@ -72,6 +72,7 @@ class MapViewer {
     this.isPanning = false;
     this.isDrawingZone = false;
     this.isDrawingEditorShape = false;
+    this.dragHandle = null;
     this.dragStart = null;
     this.didMove = false;
     this.lastPinchDist = null;
@@ -543,12 +544,27 @@ class MapViewer {
       if (this.editorMode) {
         for (const ep of [p1, p2]) {
           ctx.beginPath();
-          ctx.arc(ep.x, ep.y, sel ? 5 : 3.5, 0, Math.PI * 2);
-          ctx.fillStyle = sel ? '#fbbf24' : '#ef4444';
+          ctx.arc(ep.x, ep.y, sel ? 6 : 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = sel ? '#ffffff' : '#ef4444';
           ctx.fill();
-          ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = sel ? '#f59e0b' : '#0f172a';
+          ctx.lineWidth = sel ? 2.4 : 1.5;
           ctx.stroke();
+        }
+        if (sel) {
+          const dist = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1).toFixed(2);
+          const mx = (p1.x + p2.x) / 2;
+          const my = (p1.y + p2.y) / 2 - 14;
+          const label = `Wall #${i + 1} (${dist}m)`;
+          ctx.font = '600 10.5px system-ui, sans-serif';
+          const tw = ctx.measureText(label).width + 10;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          this._roundRect(ctx, mx - tw / 2, Math.max(4, my - 9), tw, 18, 4);
+          ctx.fill();
+          ctx.fillStyle = '#fde68a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, mx, Math.max(13, my));
         }
       }
       ctx.restore();
@@ -675,15 +691,20 @@ class MapViewer {
       ctx.restore();
     }
 
-    // 6. Room labels (theme-adaptive HA pills)
+    // 6. Room labels (theme-adaptive HA pills with numbered cleaning order badges)
     this.roomLabelRects = [];
+    const selectedOrder = Array.from(this.selectedRooms);
     for (const room of this.map.rooms || []) {
       const p = this.worldToScreen(room.labelX ?? room.centroidX, room.labelY ?? room.centroidY);
-      const isSelected = this.selectedRooms.has(room.id);
-      const text = isSelected ? `✓ ${room.name}` : room.name;
+      const orderNum = selectedOrder.indexOf(room.id) + 1;
+      const isSelected = orderNum > 0;
+      const showOrderBadge = isSelected && (!this.editorMode || selectedOrder.length > 1);
+      const text = room.name;
       ctx.save();
       ctx.font = '600 12px system-ui, sans-serif';
-      const tw = ctx.measureText(text).width + 14;
+      const textW = ctx.measureText(text).width;
+      const badgeExtra = showOrderBadge ? 20 : isSelected ? 14 : 0;
+      const tw = textW + 14 + badgeExtra;
       const th = 22;
       const rx = p.x - tw / 2;
       const ry = p.y - th / 2;
@@ -702,10 +723,30 @@ class MapViewer {
       this._roundRect(ctx, rx, ry, tw, th, 999);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = isSelected ? '#ffffff' : isLight ? '#1e293b' : '#f3f4f6';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, p.x, p.y + 0.5);
+
+      if (showOrderBadge) {
+        const bx = rx + 11;
+        const by = p.y;
+        ctx.beginPath();
+        ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.font = '700 10.5px system-ui, sans-serif';
+        ctx.fillStyle = '#0277bd';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(orderNum), bx, by + 0.5);
+
+        ctx.font = '600 12px system-ui, sans-serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.fillText(text, rx + 23, p.y + 0.5);
+      } else {
+        ctx.fillStyle = isSelected ? '#ffffff' : isLight ? '#1e293b' : '#f3f4f6';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(isSelected ? `✓ ${text}` : text, p.x, p.y + 0.5);
+      }
       ctx.restore();
     }
 
@@ -811,11 +852,11 @@ class MapViewer {
     if (showCorners) {
       for (const sp of screenPts) {
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, 4, 0, Math.PI * 2);
-        ctx.fillStyle = stroke;
+        ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
         ctx.fill();
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2.2;
         ctx.stroke();
       }
     }
@@ -1000,6 +1041,7 @@ class MapViewer {
         this.isPanning = false;
         this.isDrawingZone = false;
         this.isDrawingEditorShape = false;
+        this.dragHandle = null;
         this.draftZone = null;
         this.draftLine = null;
         this.draftRect = null;
@@ -1015,6 +1057,20 @@ class MapViewer {
         this.isDrawingZone = true;
         const w = this.screenToWorld(sx, sy);
         this.draftZone = { x1: w.x, y1: w.y, x2: w.x, y2: w.y };
+      } else if (
+        this.editorMode &&
+        this.tool === 'select' &&
+        this.selectedItem &&
+        e.button === 0 &&
+        !e.shiftKey
+      ) {
+        const hit = this._hitTestSelectedHandle(sx, sy);
+        if (hit) {
+          this.dragHandle = hit;
+          this.canvas.style.cursor = 'grabbing';
+        } else {
+          this.isPanning = true;
+        }
       } else if (
         this.editorMode &&
         (this.tool === 'draw-wall' || this.tool === 'room-split') &&
@@ -1048,7 +1104,17 @@ class MapViewer {
       const hoverWorld = this.screenToWorld(sx, sy);
       this.callbacks.onHover?.(hoverWorld);
 
-      if (!this.pointers.has(e.pointerId)) return;
+      if (!this.pointers.has(e.pointerId)) {
+        if (this.editorMode && this.tool === 'select' && this.selectedItem) {
+          const hit = this._hitTestSelectedHandle(sx, sy);
+          this.canvas.style.cursor = hit
+            ? hit.mode === 'move'
+              ? 'move'
+              : 'grab'
+            : 'pointer';
+        }
+        return;
+      }
       this.pointers.set(e.pointerId, { sx, sy });
 
       if (this.pointers.size === 2) {
@@ -1071,7 +1137,11 @@ class MapViewer {
         this.didMove = true;
       }
 
-      if (this.isDrawingZone && this.draftZone) {
+      if (this.dragHandle) {
+        const w = this.screenToWorld(sx, sy);
+        this._applyHandleDrag(w);
+        this.render();
+      } else if (this.isDrawingZone && this.draftZone) {
         const w = this.screenToWorld(sx, sy);
         this.draftZone.x2 = w.x;
         this.draftZone.y2 = w.y;
@@ -1100,6 +1170,19 @@ class MapViewer {
       const sy = e.clientY - rect.top;
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.lastPinchDist = null;
+
+      if (this.dragHandle) {
+        const dh = this.dragHandle;
+        this.dragHandle = null;
+        this.canvas.style.cursor = 'pointer';
+        if (dh.undoPushed) {
+          this._notifyEditorChange();
+        } else if (!this.didMove) {
+          this._handleRestrictionHitTest(sx, sy);
+        }
+        this.render();
+        return;
+      }
 
       if (this.isDrawingZone && this.draftZone) {
         const z = this.draftZone;
@@ -1183,6 +1266,124 @@ class MapViewer {
 
     this.canvas.addEventListener('pointerup', endPointer);
     this.canvas.addEventListener('pointercancel', endPointer);
+  }
+
+  _hitTestSelectedHandle(sx, sy) {
+    const sel = this.selectedItem;
+    if (!sel || !this.map) return null;
+    const startWorld = this.screenToWorld(sx, sy);
+    const handleRadius = 15;
+
+    if (sel.kind === 'wall') {
+      const wall = this.editWalls[sel.index];
+      if (!wall) return null;
+      const p1 = this.worldToScreen(wall.x1, wall.y1);
+      const p2 = this.worldToScreen(wall.x2, wall.y2);
+      if (Math.hypot(sx - p1.x, sy - p1.y) <= handleRadius) {
+        return { kind: 'wall', index: sel.index, mode: 'p1', startWorld, origWall: { ...wall }, undoPushed: false };
+      }
+      if (Math.hypot(sx - p2.x, sy - p2.y) <= handleRadius) {
+        return { kind: 'wall', index: sel.index, mode: 'p2', startWorld, origWall: { ...wall }, undoPushed: false };
+      }
+      if (this._distPointToSegment(sx, sy, p1.x, p1.y, p2.x, p2.y) <= 12) {
+        return { kind: 'wall', index: sel.index, mode: 'move', startWorld, origWall: { ...wall }, undoPushed: false };
+      }
+      return null;
+    }
+
+    const list = sel.kind === 'nogo' ? this.editNoGo : sel.kind === 'nomop' ? this.editNoMop : null;
+    const poly = list?.[sel.index];
+    if (!poly || poly.length < 4) return null;
+    const screenPts = poly.map((pt) => this.worldToScreen(pt.x, pt.y));
+    for (let c = 0; c < 4; c++) {
+      if (Math.hypot(sx - screenPts[c].x, sy - screenPts[c].y) <= handleRadius) {
+        const opp = poly[(c + 2) % 4];
+        return {
+          kind: sel.kind,
+          index: sel.index,
+          mode: 'corner',
+          cornerIdx: c,
+          anchor: { x: opp.x, y: opp.y },
+          startWorld,
+          origPoly: poly.map((pt) => ({ x: pt.x, y: pt.y })),
+          undoPushed: false,
+        };
+      }
+    }
+    if (this._pointInPolygon(sx, sy, screenPts)) {
+      return {
+        kind: sel.kind,
+        index: sel.index,
+        mode: 'move',
+        startWorld,
+        origPoly: poly.map((pt) => ({ x: pt.x, y: pt.y })),
+        undoPushed: false,
+      };
+    }
+    return null;
+  }
+
+  _applyHandleDrag(w) {
+    const dh = this.dragHandle;
+    if (!dh) return;
+    if (!dh.undoPushed) {
+      this._pushUndo();
+      dh.undoPushed = true;
+    }
+
+    if (dh.kind === 'wall') {
+      const wall = this.editWalls[dh.index];
+      if (!wall) return;
+      if (dh.mode === 'p1') {
+        if (Math.hypot(wall.x2 - w.x, wall.y2 - w.y) >= 0.15) {
+          wall.x1 = w.x;
+          wall.y1 = w.y;
+          this.dirty = true;
+        }
+      } else if (dh.mode === 'p2') {
+        if (Math.hypot(w.x - wall.x1, w.y - wall.y1) >= 0.15) {
+          wall.x2 = w.x;
+          wall.y2 = w.y;
+          this.dirty = true;
+        }
+      } else if (dh.mode === 'move') {
+        const dx = w.x - dh.startWorld.x;
+        const dy = w.y - dh.startWorld.y;
+        wall.x1 = dh.origWall.x1 + dx;
+        wall.y1 = dh.origWall.y1 + dy;
+        wall.x2 = dh.origWall.x2 + dx;
+        wall.y2 = dh.origWall.y2 + dy;
+        this.dirty = true;
+      }
+      return;
+    }
+
+    const list = dh.kind === 'nogo' ? this.editNoGo : this.editNoMop;
+    if (!list?.[dh.index]) return;
+    if (dh.mode === 'corner') {
+      const ax = dh.anchor.x;
+      const ay = dh.anchor.y;
+      let bx = w.x;
+      let by = w.y;
+      if (Math.abs(bx - ax) < 0.15) bx = ax + (bx >= ax ? 0.15 : -0.15);
+      if (Math.abs(by - ay) < 0.15) by = ay + (by >= ay ? 0.15 : -0.15);
+      const minX = Math.min(ax, bx);
+      const maxX = Math.max(ax, bx);
+      const minY = Math.min(ay, by);
+      const maxY = Math.max(ay, by);
+      list[dh.index] = [
+        { x: minX, y: maxY },
+        { x: minX, y: minY },
+        { x: maxX, y: minY },
+        { x: maxX, y: maxY },
+      ];
+      this.dirty = true;
+    } else if (dh.mode === 'move') {
+      const dx = w.x - dh.startWorld.x;
+      const dy = w.y - dh.startWorld.y;
+      list[dh.index] = dh.origPoly.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+      this.dirty = true;
+    }
   }
 
   _distPointToSegment(px, py, ax, ay, bx, by) {
