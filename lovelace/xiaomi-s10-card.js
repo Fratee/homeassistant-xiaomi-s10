@@ -16,6 +16,7 @@
  *   alert_entity: binary_sensor.xiaomi_robot_vacuum_s10_needs_attention
  *   show_controls: true
  *   show_rooms: true
+ *   show_legend: true
  */
 
 class XiaomiS10Card extends HTMLElement {
@@ -54,6 +55,7 @@ class XiaomiS10Card extends HTMLElement {
       title: 'Xiaomi S10',
       show_controls: true,
       show_rooms: true,
+      show_legend: true,
     };
   }
 
@@ -62,6 +64,7 @@ class XiaomiS10Card extends HTMLElement {
       title: 'Xiaomi S10',
       show_controls: true,
       show_rooms: true,
+      show_legend: true,
       ...config,
     };
     if (!this._built) this._buildDom();
@@ -992,20 +995,22 @@ class XiaomiS10Card extends HTMLElement {
     const svg = this.shadowRoot.getElementById('mapSvg');
     if (!meta || !svg) return;
 
-    // Scale factor from SVG viewBox units to CSS screen pixels so vector icons stay constant crisp size
+    // Scale factor from SVG viewBox units to CSS screen pixels so icons, strokes & dashes stay constant size at any zoom
     const rect = svg.getBoundingClientRect();
     const pxPerSvg = rect.width > 0 ? rect.width / meta.imgW : 1;
     const iconScale = pxPerSvg > 0 ? 1 / pxPerSvg : 1 / this._zoom;
+    const sw = (px) => (px * iconScale).toFixed(2);
 
+    const hatchSize = sw(8);
     const parts = [
       `<defs>`,
-      `  <pattern id="nogo-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`,
-      `    <rect width="8" height="8" fill="rgba(239,68,68,0.16)" />`,
-      `    <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(239,68,68,0.45)" stroke-width="2" />`,
+      `  <pattern id="nogo-hatch" width="${hatchSize}" height="${hatchSize}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`,
+      `    <rect width="${hatchSize}" height="${hatchSize}" fill="rgba(239,68,68,0.16)" />`,
+      `    <line x1="0" y1="0" x2="0" y2="${hatchSize}" stroke="rgba(239,68,68,0.45)" stroke-width="${sw(2)}" />`,
       `  </pattern>`,
-      `  <pattern id="nomop-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">`,
-      `    <rect width="8" height="8" fill="rgba(6,182,212,0.14)" />`,
-      `    <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(6,182,212,0.42)" stroke-width="2" />`,
+      `  <pattern id="nomop-hatch" width="${hatchSize}" height="${hatchSize}" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">`,
+      `    <rect width="${hatchSize}" height="${hatchSize}" fill="rgba(6,182,212,0.14)" />`,
+      `    <line x1="0" y1="0" x2="0" y2="${hatchSize}" stroke="rgba(6,182,212,0.42)" stroke-width="${sw(2)}" />`,
       `  </pattern>`,
       `</defs>`,
     ];
@@ -1015,7 +1020,7 @@ class XiaomiS10Card extends HTMLElement {
       if (!Array.isArray(poly) || poly.length < 3) continue;
       const pts = poly.map((p) => `${p[0]},${p[1]}`).join(' ');
       parts.push(
-        `<polygon points="${pts}" fill="url(#nogo-hatch)" stroke="rgba(239,68,68,0.9)" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round" />`
+        `<polygon points="${pts}" fill="url(#nogo-hatch)" stroke="rgba(239,68,68,0.9)" stroke-width="${sw(1.8)}" stroke-linejoin="round" />`
       );
     }
 
@@ -1024,7 +1029,7 @@ class XiaomiS10Card extends HTMLElement {
       if (!Array.isArray(poly) || poly.length < 3) continue;
       const pts = poly.map((p) => `${p[0]},${p[1]}`).join(' ');
       parts.push(
-        `<polygon points="${pts}" fill="url(#nomop-hatch)" stroke="rgba(6,182,212,0.88)" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round" />`
+        `<polygon points="${pts}" fill="url(#nomop-hatch)" stroke="rgba(6,182,212,0.88)" stroke-width="${sw(1.8)}" stroke-linejoin="round" />`
       );
     }
 
@@ -1032,13 +1037,14 @@ class XiaomiS10Card extends HTMLElement {
     for (const w of meta.virtualWalls || []) {
       if (!Array.isArray(w) || w.length < 4) continue;
       parts.push(
-        `<line x1="${w[0]}" y1="${w[1]}" x2="${w[2]}" y2="${w[3]}" stroke="#ef4444" stroke-width="2.4" stroke-dasharray="6 4" stroke-linecap="round" vector-effect="non-scaling-stroke" />`
+        `<line x1="${w[0]}" y1="${w[1]}" x2="${w[2]}" y2="${w[3]}" stroke="#ef4444" stroke-width="${sw(2.4)}" stroke-dasharray="${sw(6)} ${sw(4)}" stroke-linecap="round" />`
       );
     }
 
-    // 4. Live / Historical Cleaning & Navigation Path (pure SVG polylines, color-coded)
+    // 4. Live / Historical Cleaning & Navigation Path (pure SVG polylines, constant screen stroke width)
     const rawPath = overlay?.path || [];
     const legendEl = this.shadowRoot.getElementById('pathLegend');
+    const allowLegend = this._config.show_legend !== false;
     if (rawPath.length > 1) {
       let cleanD = '';
       let navD = '';
@@ -1056,15 +1062,15 @@ class XiaomiS10Card extends HTMLElement {
       }
       if (navD) {
         parts.push(
-          `<path d="${navD}" fill="none" stroke="rgba(251,191,36,0.85)" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />`
+          `<path d="${navD}" fill="none" stroke="rgba(251,191,36,0.85)" stroke-width="${sw(1.8)}" stroke-dasharray="${sw(5)} ${sw(4)}" stroke-linecap="round" stroke-linejoin="round" />`
         );
       }
       if (cleanD) {
         parts.push(
-          `<path d="${cleanD}" fill="none" stroke="#38bdf8" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />`
+          `<path d="${cleanD}" fill="none" stroke="#38bdf8" stroke-width="${sw(2.3)}" stroke-linecap="round" stroke-linejoin="round" />`
         );
       }
-      if (legendEl) legendEl.classList.toggle('hidden', !cleanD && !navD);
+      if (legendEl) legendEl.classList.toggle('hidden', !allowLegend || (!cleanD && !navD));
     } else if (legendEl) {
       legendEl.classList.add('hidden');
     }
@@ -1078,10 +1084,10 @@ class XiaomiS10Card extends HTMLElement {
       const rh = Math.abs(z.py2 - z.py1);
       const wm = Math.abs(z.x2 - z.x1).toFixed(1);
       const hm = Math.abs(z.y2 - z.y1).toFixed(1);
-      const dash = z === this._draftZone ? 'stroke-dasharray="5 4"' : '';
+      const dash = z === this._draftZone ? `stroke-dasharray="${sw(5)} ${sw(4)}"` : '';
       const labelFs = 11 * iconScale;
       parts.push(
-        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="rgba(59,130,246,0.22)" stroke="#60a5fa" stroke-width="2" vector-effect="non-scaling-stroke" ${dash} />`,
+        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="rgba(59,130,246,0.22)" stroke="#60a5fa" stroke-width="${sw(2)}" ${dash} />`,
         `<text x="${rx + 4 * iconScale}" y="${Math.max(14 * iconScale, ry - 5 * iconScale)}" fill="#bfdbfe" font-size="${labelFs}" font-weight="600" font-family="system-ui">Zone ${idx + 1} (${wm}m × ${hm}m)</text>`
       );
     });

@@ -33,6 +33,9 @@ The add-on **automatically installs and updates** `/config/www/xiaomi-s10-card.j
 3. Hard-refresh your browser (`Ctrl+Shift+R`), click **Edit Dashboard → Add Card**, and pick **Xiaomi S10 Interactive Floorplan** (or paste YAML):
 ```yaml
 type: custom:xiaomi-s10-card
+show_legend: true   # set to false to hide the Cleaning/Navigating legend
+show_controls: true # set to false to hide Start/Pause/Dock/Locate buttons
+show_rooms: true    # set to false to hide the room chips row below the map
 ```
 
 ## Example Automations
