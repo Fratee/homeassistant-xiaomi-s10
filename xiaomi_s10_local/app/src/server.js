@@ -195,6 +195,14 @@ function startServer() {
     store,
     getCachedMap: (mapId) => loadCachedMap(cfg.dataDir, mapId),
     onActionDone: () => setTimeout(pollRobot, 400),
+    onSelectMap: async (mapId) => {
+      await robot.setCurrentMap(mapId);
+      livePath = [];
+      pathCursor = 0;
+      latestPose = null;
+      seededHistoryMapId = null;
+      setTimeout(pollRobot, 500);
+    },
     onSyncMap: async () => {
       const session = loadCloudSession(cfg.dataDir);
       if (!session || !session.serviceToken) return;
@@ -751,6 +759,7 @@ function startServer() {
           }
         }
         broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'map_rename', name });
+        mqttBridge?.refreshMapSelector(latestState, true).catch(() => {});
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, name, result });
       }
 
@@ -764,6 +773,7 @@ function startServer() {
         const result = await robot.deleteMap(mapId);
         deleteCachedMap(cfg.dataDir, mapId);
         broadcast('map_updated', { mapId: Number(mapId) || mapId, kind: 'map_delete' });
+        mqttBridge?.refreshMapSelector(latestState, true).catch(() => {});
         setTimeout(pollRobot, 500);
         return sendJson(res, 200, { ok: true, mapId: Number(mapId) || mapId, result });
       }

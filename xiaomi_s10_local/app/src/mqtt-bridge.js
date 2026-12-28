@@ -46,13 +46,14 @@ async function resolveSupervisorMqtt() {
 }
 
 class HaMqttBridge {
-  constructor({ cfg, robot, store, getCachedMap, onActionDone, onSyncMap }) {
+  constructor({ cfg, robot, store, getCachedMap, onActionDone, onSyncMap, onSelectMap }) {
     this.cfg = cfg;
     this.robot = robot;
     this.store = store;
     this.getCachedMap = getCachedMap;
     this.onActionDone = onActionDone;
     this.onSyncMap = onSyncMap;
+    this.onSelectMap = onSelectMap;
 
     this.client = null;
     this.connected = false;
@@ -60,6 +61,10 @@ class HaMqttBridge {
     this.discoveryPrefix = cfg.mqtt?.discoveryPrefix || 'homeassistant';
     this.deviceSlug = null;
     this.discoveredRoomsKey = '';
+    this.discoveredMapsKey = '';
+    this.mapOptions = []; // [{ id, label }]
+    this.lastMapListFetchMs = 0;
+    this.mapListFetchInFlight = false;
     this.lastMapPublishMs = 0;
     this.lastMapSig = '';
     this.lastOverlayPublishMs = 0;
@@ -335,11 +340,12 @@ class HaMqttBridge {
       });
     }
 
-    // 6. Switches (Double Clean, Carpet Boost, Carpet Avoidance)
+    // 6. Switches (Double Clean, Carpet Boost, Carpet Avoidance, Do Not Disturb)
     const switches = [
       { id: 'repeat_clean', name: 'Double Clean (2x)', tpl: '{{ "ON" if value_json.repeatClean else "OFF" }}', icon: 'mdi:repeat' },
       { id: 'carpet_boost', name: 'Carpet Boost', tpl: '{{ "ON" if value_json.carpetBoost else "OFF" }}', icon: 'mdi:rug' },
       { id: 'carpet_avoid', name: 'Carpet Avoidance', tpl: '{{ "ON" if value_json.carpetAvoid else "OFF" }}', icon: 'mdi:cancel' },
+      { id: 'dnd', name: 'Do Not Disturb', tpl: '{{ "ON" if value_json.dnd.enabled else "OFF" }}', icon: 'mdi:weather-night', ec: 'config' },
     ];
     for (const sw of switches) {
       this._pubDiscovery('switch', sw.id, {
@@ -350,13 +356,48 @@ class HaMqttBridge {
         command_topic: this._topic(`cmd/switch/${sw.id}`),
         payload_on: 'ON',
         payload_off: 'OFF',
+        entity_category: sw.ec,
         icon: sw.icon,
         availability_topic: avail,
         device: dev,
       });
     }
 
-    // 7. Utility Buttons (Acknowledge Alerts, Sync Map)
+    // 6b. Number: Voice Volume (0-10)
+    this._pubDiscovery('number', 'voice_volume', {
+      name: 'Voice Volume',
+      unique_id: `${this.deviceSlug}_voice_volume`,
+      state_topic: this._topic('state'),
+      value_template: '{{ value_json.volume }}',
+      command_topic: this._topic('cmd/number/voice_volume'),
+      min: 0,
+      max: 10,
+      step: 1,
+      mode: 'slider',
+      icon: 'mdi:volume-high',
+      entity_category: 'config',
+      availability_topic: avail,
+      device: dev,
+    });
+
+    // 7. Utility & Maintenance Buttons (Acknowledge Alerts, Sync Map, Edge Clean, Calibrate, Reset Consumables)
+    const resetButtons = [
+      { id: 'reset_main_brush', name: 'Reset Main Brush', icon: 'mdi:broom' },
+      { id: 'reset_side_brush', name: 'Reset Side Brush', icon: 'mdi:fan' },
+      { id: 'reset_hepa_filter', name: 'Reset HEPA Filter', icon: 'mdi:air-filter' },
+      { id: 'reset_mop_pad', name: 'Reset Mop Pad', icon: 'mdi:water' },
+    ];
+    for (const rb of resetButtons) {
+      this._pubDiscovery('button', rb.id, {
+        name: rb.name,
+        unique_id: `${this.deviceSlug}_${rb.id}`,
+        command_topic: this._topic(`cmd/button/${rb.id}`),
+        icon: rb.icon,
+        entity_category: 'config',
+        availability_topic: avail,
+        device: dev,
+      });
+    }
     this._pubDiscovery('button', 'ack_alerts', {
       name: 'Acknowledge Alerts',
       unique_id: `${this.deviceSlug}_ack_alerts`,
@@ -392,8 +433,75 @@ class HaMqttBridge {
       device: dev,
     });
 
-    // 8. Dynamic per-room Clean buttons from cached map
+    // 8. Dynamic per-room Clean buttons & Map Selector from saved maps
     this._publishRoomButtons(state);
+    this.refreshMapSelector(state, true).catch(() => {});
+  }
+
+  _buildMapOptions(maps) {
+    const nameCounts = new Map();
+    for (const m of maps) {
+      const n = String(m.name || '').trim();
+      if (n) nameCounts.set(n, (nameCounts.get(n) || 0) + 1);
+    }
+    return maps.map((m) => {
+      const id = Number(m.id);
+      const rawName = String(m.name || '').trim();
+      const label =
+        rawName && nameCounts.get(rawName) === 1
+          ? rawName
+          : `${rawName || 'Map'} (#${id})`;
+      return { id, label, cur: !!m.cur };
+    });
+  }
+
+  async refreshMapSelector(state = this.lastState, force = false) {
+    if (!this.client || !this.connected || !this.robot?.getMapList) return;
+    const now = Date.now();
+    if (!force && (this.mapListFetchInFlight || now - this.lastMapListFetchMs < 60000)) {
+      this._publishActiveMapState(state);
+      return;
+    }
+    this.mapListFetchInFlight = true;
+    try {
+      const maps = await this.robot.getMapList();
+      this.lastMapListFetchMs = Date.now();
+      if (!Array.isArray(maps) || maps.length === 0) return;
+
+      this.mapOptions = this._buildMapOptions(maps);
+      const key = this.mapOptions.map((o) => `${o.id}:${o.label}`).join('|');
+      if (force || key !== this.discoveredMapsKey) {
+        this.discoveredMapsKey = key;
+        this._pubDiscovery('select', 'active_map', {
+          name: 'Active Map',
+          unique_id: `${this.deviceSlug}_active_map`,
+          state_topic: this._topic('map/active'),
+          command_topic: this._topic('cmd/select/active_map'),
+          options: this.mapOptions.map((o) => o.label),
+          icon: 'mdi:layers-outline',
+          entity_category: 'config',
+          availability_topic: this._topic('availability'),
+          device: this._deviceBlock(state),
+        });
+      }
+      this._publishActiveMapState(state);
+    } catch (_) {
+      // non-fatal; retry on next refresh window
+    } finally {
+      this.mapListFetchInFlight = false;
+    }
+  }
+
+  _publishActiveMapState(state) {
+    if (!this.client || !this.connected || !this.mapOptions.length) return;
+    const curId = state?.map?.curMapId;
+    const match =
+      this.mapOptions.find((o) => Number(o.id) === Number(curId)) ||
+      this.mapOptions.find((o) => o.cur) ||
+      this.mapOptions[0];
+    if (match) {
+      this._pub('map/active', match.label, true);
+    }
   }
 
   _publishRoomButtons(state) {
@@ -454,6 +562,7 @@ class HaMqttBridge {
 
     this.publishAlertsAndHistory();
     this.publishMapImage(state, livePath, latestPose, forceMap);
+    this.refreshMapSelector(state, forceMap).catch(() => {});
   }
 
   publishAlertsAndHistory() {
@@ -530,6 +639,7 @@ class HaMqttBridge {
     if (topic === `${this.discoveryPrefix}/status` && payload === 'online') {
       if (this.lastState) {
         this.discoveredRoomsKey = '';
+        this.discoveredMapsKey = '';
         this._publishDiscovery(this.lastState);
         this.publishState(this.lastState, this.lastLivePath, this.lastPose, true);
       }
@@ -597,6 +707,31 @@ class HaMqttBridge {
       return;
     }
 
+    if (sub === 'select/active_map') {
+      const found =
+        this.mapOptions.find((o) => o.label === payload) ||
+        this.mapOptions.find((o) => String(o.id) === String(payload).trim());
+      if (found) {
+        if (this.onSelectMap) {
+          await this.onSelectMap(found.id);
+        } else {
+          await this.robot.setCurrentMap(found.id);
+          this.onActionDone?.();
+        }
+        this._pub('map/active', found.label, true);
+      }
+      return;
+    }
+
+    if (sub === 'number/voice_volume') {
+      const vol = Number(payload);
+      if (Number.isFinite(vol)) {
+        await this.robot.setVolume(Math.max(0, Math.min(10, Math.round(vol))));
+        this.onActionDone?.();
+      }
+      return;
+    }
+
     if (sub === 'switch/repeat_clean') {
       await this.robot.setRepeatClean(payload === 'ON');
       this.onActionDone?.();
@@ -611,6 +746,31 @@ class HaMqttBridge {
 
     if (sub === 'switch/carpet_avoid') {
       await this.robot.setCarpetAvoid(payload === 'ON');
+      this.onActionDone?.();
+      return;
+    }
+
+    if (sub === 'switch/dnd') {
+      const dnd = this.lastState?.dnd || { startHour: 22, startMinute: 0, endHour: 8, endMinute: 0 };
+      await this.robot.setDnd({
+        enabled: payload === 'ON',
+        startHour: dnd.startHour ?? 22,
+        startMinute: dnd.startMinute ?? 0,
+        endHour: dnd.endHour ?? 8,
+        endMinute: dnd.endMinute ?? 0,
+      });
+      this.onActionDone?.();
+      return;
+    }
+
+    const resetMap = {
+      'button/reset_main_brush': 'main',
+      'button/reset_side_brush': 'side',
+      'button/reset_hepa_filter': 'hepa',
+      'button/reset_mop_pad': 'mop',
+    };
+    if (resetMap[sub]) {
+      await this.robot.resetConsumable(resetMap[sub]);
       this.onActionDone?.();
       return;
     }
