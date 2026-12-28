@@ -1,5 +1,5 @@
 name: Xiaomi Robot Vacuum S10 Local
-version: "1.3.2"
+version: "1.4.0"
 slug: xiaomi_s10_local
 description: Local LAN control, interactive floorplan map, cleaning history, alerts, and MQTT Auto-Discovery for Xiaomi Robot Vacuum S10 (ijai.vacuum.v17)
 arch:

@@ -1,6 +1,6 @@
 const assert = require('assert');
 const { rleEncode } = require('../src/map-parser');
-const { renderMapPng, getRenderGeometry } = require('../src/map-renderer');
+const { renderMapPng, getRenderGeometry, buildLiveOverlay } = require('../src/map-renderer');
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -30,7 +30,8 @@ const map = {
   ],
   charger: { x: -1.0, y: 0.0, phi: 0 },
   virtualWalls: [{ x1: 0, y1: -1, x2: 0, y2: 1 }],
-  noGoAreas: [],
+  noGoAreas: [[{ x: -1, y: -1 }, { x: 0, y: -1 }, { x: 0, y: 0 }, { x: -1, y: 0 }]],
+  noMopAreas: [[{ x: 0.5, y: 0.5 }, { x: 1.5, y: 0.5 }, { x: 1.5, y: 1.5 }, { x: 0.5, y: 1.5 }]],
 };
 
 const livePath = [
@@ -65,5 +66,20 @@ const backX = (ix * spanX) / geom.srcW + geom.minX;
 const backY = (iy * spanY) / geom.srcH + geom.minY;
 assert.ok(Math.abs(backX - map.charger.x) < 0.02, `backX mismatch: ${backX} vs ${map.charger.x}`);
 assert.ok(Math.abs(backY - map.charger.y) < 0.02, `backY mismatch: ${backY} vs ${map.charger.y}`);
+assert.strictEqual(geom.virtualWalls.length, 1, 'geom exports virtualWalls');
+assert.strictEqual(geom.noGoAreas.length, 1, 'geom exports noGoAreas');
+assert.strictEqual(geom.noMopAreas.length, 1, 'geom exports noMopAreas');
+
+// 4. Verify live vector overlay payload (pose, segmented path, charging snap, <16KB)
+const overlayActive = buildLiveOverlay(map, { livePath, latestPose: { x: 1.0, y: 0.5, phi: 1.57 }, isCharging: false });
+assert.strictEqual(overlayActive.path.length, 4);
+assert.strictEqual(overlayActive.path[0][2], 2, 'first point is moveTo');
+assert.strictEqual(overlayActive.path[1][2], 0, 'nav segment flag=0');
+assert.strictEqual(overlayActive.path[2][2], 1, 'clean segment flag=1');
+assert.ok(JSON.stringify(overlayActive).length < 16000, 'overlay fits easily in HA attribute limit');
+
+const overlayCharging = buildLiveOverlay(map, { livePath, latestPose: { x: 1.0, y: 0.5, phi: 1.57 }, isCharging: true });
+assert.strictEqual(overlayCharging.pose.px, geom.charger.px, 'charging pose snaps to charger px');
+assert.strictEqual(overlayCharging.pose.py, geom.charger.py, 'charging pose snaps to charger py');
 
 console.log(`ALL MAP RENDERER TESTS PASSED! (rendered ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, ${png.length} bytes)`);

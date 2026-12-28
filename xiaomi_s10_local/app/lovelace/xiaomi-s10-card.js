@@ -12,6 +12,7 @@
  *   entity: vacuum.xiaomi_robot_vacuum_s10
  *   camera_entity: camera.xiaomi_robot_vacuum_s10_floorplan_map
  *   meta_entity: sensor.xiaomi_robot_vacuum_s10_map_meta
+ *   overlay_entity: sensor.xiaomi_robot_vacuum_s10_map_overlay
  *   alert_entity: binary_sensor.xiaomi_robot_vacuum_s10_needs_attention
  *   show_controls: true
  *   show_rooms: true
@@ -95,6 +96,7 @@ class XiaomiS10Card extends HTMLElement {
       vacuum: findEntity(this._config.entity, 'vacuum', ['xiaomi_robot_vacuum_s10', 'xiaomi_s10', 's10']),
       camera: findEntity(this._config.camera_entity, 'camera', ['xiaomi_robot_vacuum_s10_floorplan_map', 'floorplan_map', 's10_map']),
       meta: findEntity(this._config.meta_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_meta', 'map_metadata', 's10_map_meta']),
+      overlay: findEntity(this._config.overlay_entity, 'sensor', ['xiaomi_robot_vacuum_s10_map_overlay', 'map_live_overlay', 's10_map_overlay']),
       alert: findEntity(this._config.alert_entity, 'binary_sensor', ['xiaomi_robot_vacuum_s10_needs_attention', 'needs_attention']),
       statusSensor: findEntity(this._config.status_entity, 'sensor', ['xiaomi_robot_vacuum_s10_status']),
       taskSensor: findEntity(this._config.task_entity, 'sensor', ['xiaomi_robot_vacuum_s10_active_task']),
@@ -106,6 +108,11 @@ class XiaomiS10Card extends HTMLElement {
     const attrs = this._hass.states[entities.meta].attributes || {};
     if (!attrs.imgW || !attrs.imgH) return null;
     return attrs;
+  }
+
+  _getOverlay(entities) {
+    if (!entities.overlay || !this._hass?.states?.[entities.overlay]) return null;
+    return this._hass.states[entities.overlay].attributes || null;
   }
 
   _pixelToWorld(px, py, meta) {
@@ -158,15 +165,13 @@ class XiaomiS10Card extends HTMLElement {
     if (!vp) return;
     this._clampPan();
     vp.style.transform = `translate(${this._panX}px, ${this._panY}px) scale(${this._zoom})`;
-    // Keep HTML room label pills crisp & constant visual size regardless of zoom level
+    // Keep HTML room label pills & SVG vector icons crisp & constant visual size regardless of zoom level
     const inv = 1 / this._zoom;
     const labelsLayer = this.shadowRoot.getElementById('labelsLayer');
     if (labelsLayer) {
       labelsLayer.style.setProperty('--inv-zoom', String(inv));
     }
-    if (this._zones.length || this._draftZone || this._gotoPin) {
-      this._renderSvgOverlay();
-    }
+    this._renderSvgOverlay();
   }
 
   _resetView() {
@@ -391,6 +396,40 @@ class XiaomiS10Card extends HTMLElement {
           font-size: 10px;
           font-weight: 600;
         }
+        .path-legend {
+          position: absolute;
+          left: 10px;
+          bottom: 10px;
+          z-index: 5;
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+          padding: 4px 10px;
+          border-radius: 8px;
+          background: rgba(15, 23, 42, 0.8);
+          border: 1px solid rgba(148, 163, 184, 0.28);
+          backdrop-filter: blur(4px);
+          font-size: 11px;
+          font-weight: 600;
+          color: #e2e8f0;
+          pointer-events: none;
+        }
+        .legend-item {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .legend-line-clean {
+          width: 14px;
+          height: 2.5px;
+          border-radius: 2px;
+          background: #38bdf8;
+        }
+        .legend-line-nav {
+          width: 14px;
+          height: 0;
+          border-top: 2px dashed rgba(251, 191, 36, 0.9);
+        }
 
         .action-bar {
           display: flex;
@@ -508,6 +547,10 @@ class XiaomiS10Card extends HTMLElement {
             <svg class="map-svg hidden" id="mapSvg" preserveAspectRatio="none"></svg>
             <div class="labels-layer hidden" id="labelsLayer"></div>
           </div>
+          <div class="path-legend hidden" id="pathLegend">
+            <span class="legend-item"><span class="legend-line-clean"></span>Cleaning</span>
+            <span class="legend-item"><span class="legend-line-nav"></span>Navigating</span>
+          </div>
           <div class="empty" id="mapEmpty">Waiting for camera &amp; map metadata from Xiaomi S10 add-on...</div>
         </div>
 
@@ -527,6 +570,12 @@ class XiaomiS10Card extends HTMLElement {
     `;
 
     const $ = (id) => this.shadowRoot.getElementById(id);
+
+    // Recompute constant-size SVG vector icons once image paints or card resizes
+    $('mapImg').addEventListener('load', () => this._renderSvgOverlay());
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => this._renderSvgOverlay()).observe($('mapWrap'));
+    }
 
     // Zoom buttons
     $('zoomInBtn').addEventListener('click', (e) => {
@@ -851,6 +900,7 @@ class XiaomiS10Card extends HTMLElement {
 
     const camState = entities.camera ? this._hass.states[entities.camera] : null;
     const meta = this._getMeta(entities);
+    const overlay = this._getOverlay(entities);
     const imgEl = $('mapImg');
     const svgEl = $('mapSvg');
     const labelsLayer = $('labelsLayer');
@@ -858,15 +908,10 @@ class XiaomiS10Card extends HTMLElement {
 
     const busy = this._isDraggingZone || this._isPanning;
 
+    // Base floorplan PNG only needs updating when map metadata changes (no flicker during cleaning!)
     if (camState?.attributes?.entity_picture) {
-      const now = Date.now();
-      const isActive = vacState?.state === 'cleaning' || vacState?.state === 'returning';
-      if (isActive && now - this._lastImgRefresh > 3000) {
-        this._imgBust = now;
-        this._lastImgRefresh = now;
-      }
       const sep = camState.attributes.entity_picture.includes('?') ? '&' : '?';
-      const nextUrl = `${camState.attributes.entity_picture}${sep}_t=${meta?.updatedAt || ''}_${this._imgBust}`;
+      const nextUrl = `${camState.attributes.entity_picture}${sep}_t=${meta?.updatedAt || ''}`;
       if (nextUrl !== this._lastImgUrl && !busy) {
         this._lastImgUrl = nextUrl;
         imgEl.src = nextUrl;
@@ -884,11 +929,12 @@ class XiaomiS10Card extends HTMLElement {
       svgEl.setAttribute('viewBox', `0 0 ${meta.imgW} ${meta.imgH}`);
       this._renderRoomLabels(meta);
       this._renderRoomsStrip(meta.rooms || []);
-      if (!busy) this._renderSvgOverlay(meta);
+      if (!busy) this._renderSvgOverlay(meta, overlay, vacState);
       this._syncRoomPills();
     } else {
       svgEl.classList.add('hidden');
       labelsLayer.classList.add('hidden');
+      $('pathLegend').classList.add('hidden');
       $('roomsRow').classList.add('hidden');
     }
 
@@ -931,14 +977,92 @@ class XiaomiS10Card extends HTMLElement {
     row.classList.remove('hidden');
   }
 
-  _renderSvgOverlay(metaOverride = null) {
-    const meta = metaOverride || this._getMeta(this._resolveEntities());
+  _renderSvgOverlay(metaOverride = null, overlayOverride = null, vacStateOverride = null) {
+    const entities = this._resolveEntities();
+    const meta = metaOverride || this._getMeta(entities);
+    const overlay = overlayOverride || this._getOverlay(entities);
+    const vacState = vacStateOverride || (entities.vacuum ? this._hass?.states?.[entities.vacuum] : null);
     const svg = this.shadowRoot.getElementById('mapSvg');
     if (!meta || !svg) return;
 
-    const parts = [];
+    // Scale factor from SVG viewBox units to CSS screen pixels so vector icons stay constant crisp size
+    const rect = svg.getBoundingClientRect();
+    const pxPerSvg = rect.width > 0 ? rect.width / meta.imgW : 1;
+    const iconScale = pxPerSvg > 0 ? 1 / pxPerSvg : 1 / this._zoom;
 
-    // 1. Drawn zones + active draft zone
+    const parts = [
+      `<defs>`,
+      `  <pattern id="nogo-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`,
+      `    <rect width="8" height="8" fill="rgba(239,68,68,0.16)" />`,
+      `    <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(239,68,68,0.45)" stroke-width="2" />`,
+      `  </pattern>`,
+      `  <pattern id="nomop-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">`,
+      `    <rect width="8" height="8" fill="rgba(6,182,212,0.14)" />`,
+      `    <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(6,182,212,0.42)" stroke-width="2" />`,
+      `  </pattern>`,
+      `</defs>`,
+    ];
+
+    // 1. No-Go Areas (forbidden zones — crisp red hatched vector polygons)
+    for (const poly of meta.noGoAreas || []) {
+      if (!Array.isArray(poly) || poly.length < 3) continue;
+      const pts = poly.map((p) => `${p[0]},${p[1]}`).join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="url(#nogo-hatch)" stroke="rgba(239,68,68,0.9)" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round" />`
+      );
+    }
+
+    // 2. No-Mop Areas (crisp cyan hatched vector polygons)
+    for (const poly of meta.noMopAreas || []) {
+      if (!Array.isArray(poly) || poly.length < 3) continue;
+      const pts = poly.map((p) => `${p[0]},${p[1]}`).join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="url(#nomop-hatch)" stroke="rgba(6,182,212,0.88)" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round" />`
+      );
+    }
+
+    // 3. Virtual Walls (crisp dashed red vector lines)
+    for (const w of meta.virtualWalls || []) {
+      if (!Array.isArray(w) || w.length < 4) continue;
+      parts.push(
+        `<line x1="${w[0]}" y1="${w[1]}" x2="${w[2]}" y2="${w[3]}" stroke="#ef4444" stroke-width="2.4" stroke-dasharray="6 4" stroke-linecap="round" vector-effect="non-scaling-stroke" />`
+      );
+    }
+
+    // 4. Live / Historical Cleaning & Navigation Path (pure SVG polylines, color-coded)
+    const rawPath = overlay?.path || [];
+    const legendEl = this.shadowRoot.getElementById('pathLegend');
+    if (rawPath.length > 1) {
+      let cleanD = '';
+      let navD = '';
+      let prev = null;
+      for (const pt of rawPath) {
+        const [x, y, flag] = pt;
+        if (!prev || flag === 2) {
+          prev = pt;
+          continue;
+        }
+        const seg = `M${prev[0]} ${prev[1]}L${x} ${y}`;
+        if (flag === 0) navD += seg;
+        else cleanD += seg;
+        prev = pt;
+      }
+      if (navD) {
+        parts.push(
+          `<path d="${navD}" fill="none" stroke="rgba(251,191,36,0.85)" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />`
+        );
+      }
+      if (cleanD) {
+        parts.push(
+          `<path d="${cleanD}" fill="none" stroke="#38bdf8" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />`
+        );
+      }
+      if (legendEl) legendEl.classList.toggle('hidden', !cleanD && !navD);
+    } else if (legendEl) {
+      legendEl.classList.add('hidden');
+    }
+
+    // 5. Drawn cleaning zones + active draft zone
     const allZones = this._draftZone ? [...this._zones, this._draftZone] : this._zones;
     allZones.forEach((z, idx) => {
       const rx = Math.min(z.px1, z.px2);
@@ -948,20 +1072,52 @@ class XiaomiS10Card extends HTMLElement {
       const wm = Math.abs(z.x2 - z.x1).toFixed(1);
       const hm = Math.abs(z.y2 - z.y1).toFixed(1);
       const dash = z === this._draftZone ? 'stroke-dasharray="5 4"' : '';
+      const labelFs = 11 * iconScale;
       parts.push(
         `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="rgba(59,130,246,0.22)" stroke="#60a5fa" stroke-width="2" vector-effect="non-scaling-stroke" ${dash} />`,
-        `<text x="${rx + 4}" y="${Math.max(14, ry - 5)}" fill="#bfdbfe" font-size="${11 / this._zoom}" font-weight="600" font-family="system-ui">Zone ${idx + 1} (${wm}m × ${hm}m)</text>`
+        `<text x="${rx + 4 * iconScale}" y="${Math.max(14 * iconScale, ry - 5 * iconScale)}" fill="#bfdbfe" font-size="${labelFs}" font-weight="600" font-family="system-ui">Zone ${idx + 1} (${wm}m × ${hm}m)</text>`
       );
     });
 
-    // 2. Go-To Pin
+    // 6. Minimal Vector Charger Dock (matches web app exactly, constant crisp size)
+    if (meta.charger && Number.isFinite(meta.charger.px) && Number.isFinite(meta.charger.py)) {
+      const { px, py } = meta.charger;
+      parts.push(
+        `<g transform="translate(${px},${py}) scale(${iconScale})">`,
+        `  <circle cx="0" cy="0" r="9.5" fill="#0f172a" stroke="#34d399" stroke-width="1.8" />`,
+        `  <polygon points="1.2,-5 -3.2,0.5 0.2,0.5 -1.2,5 3.2,-0.5 -0.2,-0.5" fill="#34d399" />`,
+        `</g>`
+      );
+    }
+
+    // 7. Go-To Target Pin (pure vector, constant crisp size)
     if (this._gotoPin) {
       const { px, py } = this._gotoPin;
-      const rOuter = 10 / this._zoom;
-      const rInner = 5 / this._zoom;
       parts.push(
-        `<circle cx="${px}" cy="${py}" r="${rOuter}" fill="rgba(245,158,11,0.28)" />`,
-        `<circle cx="${px}" cy="${py}" r="${rInner}" fill="#f59e0b" stroke="#ffffff" stroke-width="1.5" vector-effect="non-scaling-stroke" />`
+        `<g transform="translate(${px},${py}) scale(${iconScale})">`,
+        `  <circle cx="0" cy="0" r="10" fill="rgba(245,158,11,0.28)" />`,
+        `  <circle cx="0" cy="0" r="5" fill="#f59e0b" stroke="#ffffff" stroke-width="1.6" />`,
+        `</g>`
+      );
+    }
+
+    // 8. Vector Robot Marker with Heading Arrow (snaps to charger when docked/charging)
+    const isCharging = overlay?.isCharging ?? vacState?.state === 'docked';
+    const robotPose =
+      isCharging && meta.charger
+        ? { px: meta.charger.px, py: meta.charger.py, phi: meta.charger.phi || 0 }
+        : overlay?.pose || null;
+
+    if (robotPose && Number.isFinite(robotPose.px) && Number.isFinite(robotPose.py)) {
+      const deg = (-(robotPose.phi || 0) * 180) / Math.PI;
+      const haloFill = isCharging ? 'rgba(34,197,94,0.34)' : 'rgba(59,130,246,0.3)';
+      const ringStroke = isCharging ? '#4ade80' : '#ffffff';
+      parts.push(
+        `<g transform="translate(${robotPose.px},${robotPose.py}) scale(${iconScale})">`,
+        `  <circle cx="0" cy="0" r="14" fill="${haloFill}" />`,
+        `  <circle cx="0" cy="0" r="8.5" fill="#3b82f6" stroke="${ringStroke}" stroke-width="2" />`,
+        `  <polygon points="6,0 -2,-3.5 -2,3.5" fill="#ffffff" transform="rotate(${deg.toFixed(1)})" />`,
+        `</g>`
       );
     }
 

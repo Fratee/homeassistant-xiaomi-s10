@@ -3,7 +3,7 @@
 // or connects using manual MQTT_HOST / options.json settings.
 
 const mqtt = require('mqtt');
-const { renderMapPng, getRenderGeometry } = require('./map-renderer');
+const { renderMapPng, getRenderGeometry, buildLiveOverlay } = require('./map-renderer');
 
 const HA_VACUUM_STATE = {
   0: 'docked',     // Sleep (often on dock)
@@ -62,6 +62,8 @@ class HaMqttBridge {
     this.discoveredRoomsKey = '';
     this.lastMapPublishMs = 0;
     this.lastMapSig = '';
+    this.lastOverlayPublishMs = 0;
+    this.lastOverlaySig = '';
     this.lastState = null;
   }
 
@@ -201,7 +203,7 @@ class HaMqttBridge {
       device: dev,
     });
 
-    // 2. Live Floorplan Camera entity + Map Metadata sensor (for interactive Lovelace card)
+    // 2. Live Floorplan Camera entity + Vector Geometry & Live Overlay sensors
     this._pubDiscovery('camera', 'map', {
       name: 'Floorplan Map',
       unique_id: `${this.deviceSlug}_map`,
@@ -218,6 +220,17 @@ class HaMqttBridge {
       json_attributes_topic: this._topic('map/meta'),
       entity_category: 'diagnostic',
       icon: 'mdi:map-marker-radius',
+      availability_topic: avail,
+      device: dev,
+    });
+    this._pubDiscovery('sensor', 'map_overlay', {
+      name: 'Map Live Overlay',
+      unique_id: `${this.deviceSlug}_map_overlay`,
+      state_topic: this._topic('map/overlay'),
+      value_template: '{{ value_json.pointCount | default(0) }}',
+      json_attributes_topic: this._topic('map/overlay'),
+      entity_category: 'diagnostic',
+      icon: 'mdi:vector-polyline',
       availability_topic: avail,
       device: dev,
     });
@@ -449,23 +462,36 @@ class HaMqttBridge {
     const mapId = state?.map?.curMapId;
     const cachedMap = mapId ? this.getCachedMap(mapId) : null;
     const isCharging = state?.status === 4;
-    const sig = `${mapId}:${isCharging}:${livePath.length}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}:${cachedMap?.parsedAt || 0}`;
-
     const now = Date.now();
-    if (!force && sig === this.lastMapSig) return;
-    if (!force && now - this.lastMapPublishMs < 3000) return;
 
-    this.lastMapSig = sig;
-    this.lastMapPublishMs = now;
-    try {
-      const pngBuf = renderMapPng(cachedMap, { livePath, latestPose, isCharging });
-      this._pub('map/image', pngBuf, true);
-      const meta = getRenderGeometry(cachedMap);
-      if (meta) {
-        this._pub('map/meta', meta, true);
+    // 1. Static base floorplan PNG + static vector geometry (only re-publish when map changes!)
+    const mapSig = `${mapId}:${cachedMap?.parsedAt || 0}`;
+    if (force || mapSig !== this.lastMapSig) {
+      this.lastMapSig = mapSig;
+      this.lastMapPublishMs = now;
+      try {
+        const pngBuf = renderMapPng(cachedMap);
+        this._pub('map/image', pngBuf, true);
+        const meta = getRenderGeometry(cachedMap);
+        if (meta) {
+          this._pub('map/meta', meta, true);
+        }
+      } catch (err) {
+        console.error('MQTT map render failed:', err.message);
       }
-    } catch (err) {
-      console.error('MQTT map render failed:', err.message);
+    }
+
+    // 2. Lightweight live vector overlay (robot pose + segmented cleaning/navigation path)
+    const overlaySig = `${mapId}:${isCharging}:${livePath.length}:${latestPose?.x?.toFixed?.(2)}:${latestPose?.y?.toFixed?.(2)}`;
+    if (force || (overlaySig !== this.lastOverlaySig && now - this.lastOverlayPublishMs >= 1800)) {
+      this.lastOverlaySig = overlaySig;
+      this.lastOverlayPublishMs = now;
+      try {
+        const overlay = buildLiveOverlay(cachedMap, { livePath, latestPose, isCharging });
+        this._pub('map/overlay', overlay, true);
+      } catch (err) {
+        console.error('MQTT overlay publish failed:', err.message);
+      }
     }
   }
 

@@ -1,4 +1,5 @@
-// Zero-native-dependency RGBA rasterizer + PNG encoder for Home Assistant MQTT Camera
+// Zero-native-dependency RGBA floorplan PNG encoder + SVG vector geometry exporter
+// for Home Assistant MQTT Camera & Interactive Lovelace Card.
 const zlib = require('zlib');
 const { rleDecode } = require('./map-parser');
 
@@ -84,42 +85,11 @@ function blendPixel(rgba, w, h, x, y, r, g, b, a) {
   rgba[idx + 3] = 255;
 }
 
-function drawCircle(rgba, w, h, cx, cy, radius, r, g, b, a = 255, outlineOnly = false, thickness = 1.5) {
-  const rOut = Math.ceil(radius + thickness);
-  const r2Max = radius * radius;
-  const r2Min = Math.max(0, (radius - thickness) * (radius - thickness));
-  for (let dy = -rOut; dy <= rOut; dy++) {
-    for (let dx = -rOut; dx <= rOut; dx++) {
-      const d2 = dx * dx + dy * dy;
-      if (outlineOnly) {
-        if (d2 <= r2Max && d2 >= r2Min) blendPixel(rgba, w, h, cx + dx, cy + dy, r, g, b, a);
-      } else if (d2 <= r2Max) {
-        blendPixel(rgba, w, h, cx + dx, cy + dy, r, g, b, a);
-      }
-    }
-  }
+function round1(n) {
+  return Math.round(n * 10) / 10;
 }
 
-function drawLine(rgba, w, h, x0, y0, x1, y1, r, g, b, a = 255, thickness = 1, dashed = false) {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy)));
-  const rad = Math.floor(thickness / 2);
-  for (let i = 0; i <= steps; i++) {
-    if (dashed && Math.floor(i / 5) % 2 === 1) continue;
-    const x = Math.round(x0 + (dx * i) / steps);
-    const y = Math.round(y0 + (dy * i) / steps);
-    for (let oy = -rad; oy <= rad; oy++) {
-      for (let ox = -rad; ox <= rad; ox++) {
-        blendPixel(rgba, w, h, x + ox, y + oy, r, g, b, a);
-      }
-    }
-  }
-}
-
-function getRenderGeometry(parsedMap) {
-  if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) return null;
-
+function computeCropLayout(parsedMap) {
   const head = parsedMap.head;
   const srcW = head.sizeX;
   const srcH = head.sizeY;
@@ -162,31 +132,65 @@ function getRenderGeometry(parsedMap) {
     const iy = ((wy - head.minY) * srcH) / spanY;
     const cy = srcH - 1 - iy;
     return {
-      x: Math.round((ix - cropMinX) * scale * 10) / 10,
-      y: Math.round((cy - cropMinY) * scale * 10) / 10,
+      x: round1((ix - cropMinX) * scale),
+      y: round1((cy - cropMinY) * scale),
     };
   };
 
+  return {
+    head,
+    srcW,
+    srcH,
+    grid,
+    cropMinX,
+    cropMinY,
+    cropMaxX,
+    cropMaxY,
+    scale,
+    outW,
+    outH,
+    worldToOut,
+  };
+}
+
+// Export static vector geometry (rooms, charger, virtualWalls, noGoAreas, noMopAreas)
+// aligned 1:1 with the rendered floorplan PNG viewBox (0..imgW, 0..imgH).
+function getRenderGeometry(parsedMap) {
+  if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) return null;
+
+  const layout = computeCropLayout(parsedMap);
+  const { head, srcW, srcH, cropMinX, cropMinY, cropMaxX, cropMaxY, scale, outW, outH, worldToOut } = layout;
+
   const rooms = (parsedMap.rooms || []).map((r) => {
     const p = worldToOut(r.labelX ?? r.centroidX ?? 0, r.labelY ?? r.centroidY ?? 0);
-    return {
-      id: r.id,
-      name: r.name,
-      px: p.x,
-      py: p.y,
-    };
+    return { id: r.id, name: r.name, px: p.x, py: p.y };
   });
 
   const charger = parsedMap.charger
     ? {
         x: Math.round(parsedMap.charger.x * 1000) / 1000,
         y: Math.round(parsedMap.charger.y * 1000) / 1000,
+        phi: Math.round((parsedMap.charger.phi || 0) * 1000) / 1000,
         ...(() => {
           const p = worldToOut(parsedMap.charger.x, parsedMap.charger.y);
           return { px: p.x, py: p.y };
         })(),
       }
     : null;
+
+  const virtualWalls = (parsedMap.virtualWalls || []).map((w) => {
+    const p1 = worldToOut(w.x1, w.y1);
+    const p2 = worldToOut(w.x2, w.y2);
+    return [p1.x, p1.y, p2.x, p2.y];
+  });
+
+  const mapPolyList = (areas) =>
+    (areas || [])
+      .filter((a) => Array.isArray(a) && a.length >= 3)
+      .map((a) => a.map((pt) => {
+        const p = worldToOut(pt.x, pt.y);
+        return [p.x, p.y];
+      }));
 
   return {
     mapId: head.mapHeadId,
@@ -205,13 +209,74 @@ function getRenderGeometry(parsedMap) {
     scale,
     charger,
     rooms,
+    virtualWalls,
+    noGoAreas: mapPolyList(parsedMap.noGoAreas),
+    noMopAreas: mapPolyList(parsedMap.noMopAreas),
     updatedAt: parsedMap.parsedAt || Date.now(),
   };
 }
 
-function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging = false } = {}) {
+// Build compact live SVG overlay payload (robot pose + downsampled segmented path)
+// Stays well under Home Assistant's 16 KB attribute limit (~5 KB max for 320 points).
+function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharging = false } = {}) {
   if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
-    // Return a minimal dark 320x200 placeholder PNG
+    return { mapId: null, isCharging: !!isCharging, pose: null, path: [], updatedAt: Date.now() };
+  }
+  const layout = computeCropLayout(parsedMap);
+  const { head, worldToOut } = layout;
+
+  const rawPose = isCharging && parsedMap.charger
+    ? parsedMap.charger
+    : latestPose || parsedMap.currentPose || null;
+
+  const pose = rawPose
+    ? {
+        ...(() => {
+          const p = worldToOut(rawPose.x, rawPose.y);
+          return { px: p.x, py: p.y };
+        })(),
+        phi: Math.round((rawPose.phi || 0) * 1000) / 1000,
+      }
+    : null;
+
+  const srcTrail = livePath && livePath.length > 1 ? livePath : parsedMap.historyPath || [];
+  const maxPts = 320;
+  let sampled = srcTrail;
+  if (srcTrail.length > maxPts) {
+    sampled = [];
+    const step = srcTrail.length / maxPts;
+    for (let i = 0; i < maxPts - 1; i++) {
+      sampled.push(srcTrail[Math.floor(i * step)]);
+    }
+    sampled.push(srcTrail[srcTrail.length - 1]);
+  }
+
+  // Encode compact [px, py, flag]: 1 = cleaning, 0 = navigating, 2 = jump/moveTo
+  const path = [];
+  let prev = null;
+  for (const pt of sampled) {
+    const p = worldToOut(pt.x, pt.y);
+    const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+    const flag = !prev || jumped ? 2 : pt.update !== 0 ? 1 : 0;
+    path.push([p.x, p.y, flag]);
+    prev = pt;
+  }
+
+  return {
+    mapId: head.mapHeadId,
+    isCharging: !!isCharging,
+    pose,
+    path,
+    pointCount: srcTrail.length,
+    updatedAt: Date.now(),
+  };
+}
+
+// Render clean base floorplan occupancy grid PNG (rooms, walls, carpet, obstacles).
+// Dynamic overlays (robot, charger, path, virtual walls, no-go/no-mop zones) are rendered
+// as crisp SVG vectors in the Lovelace card so they stay razor-sharp at any zoom level.
+function renderMapPng(parsedMap) {
+  if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
     const pw = 320;
     const ph = 200;
     const rgba = Buffer.alloc(pw * ph * 4);
@@ -224,42 +289,8 @@ function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging 
     return encodePng(pw, ph, rgba);
   }
 
-  const head = parsedMap.head;
-  const srcW = head.sizeX;
-  const srcH = head.sizeY;
-  const grid = rleDecode(parsedMap.gridRle, srcW * srcH);
-
-  // Find tight bounding box of non-outside pixels (in canvas Y-flipped coordinates)
-  let minX = srcW, minY = srcH, maxX = 0, maxY = 0;
-  for (let iy = 0; iy < srcH; iy++) {
-    const cy = srcH - 1 - iy;
-    const rowOff = iy * srcW;
-    for (let ix = 0; ix < srcW; ix++) {
-      if (grid[rowOff + ix] !== 0x00) {
-        if (ix < minX) minX = ix;
-        if (ix > maxX) maxX = ix;
-        if (cy < minY) minY = cy;
-        if (cy > maxY) maxY = cy;
-      }
-    }
-  }
-  if (maxX < minX || maxY < minY) {
-    minX = 0; minY = 0; maxX = srcW - 1; maxY = srcH - 1;
-  }
-
-  const pad = 12;
-  const cropMinX = Math.max(0, minX - pad);
-  const cropMinY = Math.max(0, minY - pad);
-  const cropMaxX = Math.min(srcW - 1, maxX + pad);
-  const cropMaxY = Math.min(srcH - 1, maxY + pad);
-  const cropW = cropMaxX - cropMinX + 1;
-  const cropH = cropMaxY - cropMinY + 1;
-
-  // Choose clean integer scale (2x or 3x up to ~840px) for crisp pixel art
-  const maxDim = Math.max(cropW, cropH);
-  const scale = maxDim <= 260 ? 3 : maxDim <= 420 ? 2 : 1;
-  const outW = cropW * scale;
-  const outH = cropH * scale;
+  const layout = computeCropLayout(parsedMap);
+  const { srcW, srcH, grid, cropMinX, cropMinY, cropMaxX, cropMaxY, scale, outW, outH } = layout;
   const rgba = Buffer.alloc(outW * outH * 4);
 
   // Dark slate background (#0f1218)
@@ -270,7 +301,6 @@ function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging 
     rgba[i * 4 + 3] = 255;
   }
 
-  // 1. Paint occupancy grid
   for (let cy = cropMinY; cy <= cropMaxY; cy++) {
     const iy = srcH - 1 - cy;
     const rowOff = iy * srcW;
@@ -301,93 +331,7 @@ function renderMapPng(parsedMap, { livePath = [], latestPose = null, isCharging 
     }
   }
 
-  const spanX = head.maxX - head.minX || 1;
-  const spanY = head.maxY - head.minY || 1;
-  const worldToOut = (wx, wy) => {
-    const ix = ((wx - head.minX) * srcW) / spanX;
-    const iy = ((wy - head.minY) * srcH) / spanY;
-    const cy = srcH - 1 - iy;
-    return {
-      x: (ix - cropMinX) * scale,
-      y: (cy - cropMinY) * scale,
-    };
-  };
-
-  // 2. Virtual walls & no-go areas
-  for (const wall of parsedMap.virtualWalls || []) {
-    const p1 = worldToOut(wall.x1, wall.y1);
-    const p2 = worldToOut(wall.x2, wall.y2);
-    drawLine(rgba, outW, outH, p1.x, p1.y, p2.x, p2.y, 239, 68, 68, 230, 2, true);
-  }
-  for (const area of parsedMap.noGoAreas || []) {
-    if (area.length < 4) continue;
-    for (let i = 0; i < 4; i++) {
-      const a = worldToOut(area[i].x, area[i].y);
-      const b = worldToOut(area[(i + 1) % 4].x, area[(i + 1) % 4].y);
-      drawLine(rgba, outW, outH, a.x, a.y, b.x, b.y, 239, 68, 68, 220, 2, false);
-    }
-  }
-
-  // 3. Path (live LAN path color-coded by cleaning vs navigating, or saved history fallback)
-  const trail = livePath && livePath.length > 1 ? livePath : parsedMap.historyPath || [];
-  let prev = null;
-  for (const pt of trail) {
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= 1.5) {
-      const a = worldToOut(prev.x, prev.y);
-      const b = worldToOut(pt.x, pt.y);
-      const isClean = pt.update !== 0;
-      if (isClean) {
-        drawLine(rgba, outW, outH, a.x, a.y, b.x, b.y, 56, 189, 248, 240, 2, false);
-      } else {
-        drawLine(rgba, outW, outH, a.x, a.y, b.x, b.y, 251, 191, 36, 200, 1, true);
-      }
-    }
-    prev = pt;
-  }
-
-  // 4. Minimal charger dock badge
-  if (parsedMap.charger) {
-    const c = worldToOut(parsedMap.charger.x, parsedMap.charger.y);
-    drawCircle(rgba, outW, outH, c.x, c.y, 9, 15, 23, 42, 255, false);
-    drawCircle(rgba, outW, outH, c.x, c.y, 9, 52, 211, 153, 255, true, 2);
-    // Minimal bolt
-    drawLine(rgba, outW, outH, c.x + 1, c.y - 4, c.x - 2, c.y, 52, 211, 153, 255, 2);
-    drawLine(rgba, outW, outH, c.x - 2, c.y, c.x + 2, c.y, 52, 211, 153, 255, 2);
-    drawLine(rgba, outW, outH, c.x + 2, c.y, c.x - 1, c.y + 4, 52, 211, 153, 255, 2);
-  }
-
-  // 5. Robot marker (snap to charger when charging)
-  const pose = isCharging && parsedMap.charger ? parsedMap.charger : latestPose || parsedMap.currentPose;
-  if (pose) {
-    const r = worldToOut(pose.x, pose.y);
-    if (isCharging) {
-      drawCircle(rgba, outW, outH, r.x, r.y, 13, 34, 197, 94, 85, false);
-    } else {
-      drawCircle(rgba, outW, outH, r.x, r.y, 13, 59, 130, 246, 80, false);
-    }
-    drawCircle(rgba, outW, outH, r.x, r.y, 8, 59, 130, 246, 255, false);
-    drawCircle(
-      rgba,
-      outW,
-      outH,
-      r.x,
-      r.y,
-      8,
-      isCharging ? 74 : 255,
-      isCharging ? 222 : 255,
-      isCharging ? 128 : 255,
-      255,
-      true,
-      2
-    );
-    // Heading indicator dot/tick
-    const phi = -(pose.phi || 0);
-    const hx = r.x + Math.cos(phi) * 5;
-    const hy = r.y + Math.sin(phi) * 5;
-    drawLine(rgba, outW, outH, r.x, r.y, hx, hy, 255, 255, 255, 255, 2);
-  }
-
   return encodePng(outW, outH, rgba);
 }
 
-module.exports = { encodePng, renderMapPng, getRenderGeometry };
+module.exports = { encodePng, renderMapPng, getRenderGeometry, buildLiveOverlay };
