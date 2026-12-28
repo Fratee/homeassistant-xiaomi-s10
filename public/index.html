@@ -134,7 +134,6 @@
           </div>
           <div class="map-header-actions">
             <div class="map-list inline-maps" id="mapList"></div>
-            <button class="btn btn-ghost btn-sm" id="fitMapBtn">Fit View</button>
           </div>
         </div>
 
@@ -151,6 +150,18 @@
         </div>
 
         <div class="map-stage" id="mapStage">
+          <div class="map-zoom-controls">
+            <button class="map-zoom-btn" id="mapZoomInBtn" title="Zoom in" aria-label="Zoom in">+</button>
+            <button class="map-zoom-btn" id="mapZoomOutBtn" title="Zoom out" aria-label="Zoom out">&minus;</button>
+            <button class="map-zoom-btn" id="mapZoomFitBtn" title="Fit to view" aria-label="Fit to view">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7V4a1 1 0 0 1 1-1h3" />
+                <path d="M13 3h3a1 1 0 0 1 1 1v3" />
+                <path d="M17 13v3a1 1 0 0 1-1 1h-3" />
+                <path d="M7 17H4a1 1 0 0 1-1-1v-3" />
+              </svg>
+            </button>
+          </div>
           <canvas id="mapCanvas"></canvas>
           <div class="map-empty hidden" id="mapEmpty">
             <div class="map-empty-title">No Cached Floorplan Yet</div>
@@ -203,7 +214,6 @@
           </div>
           <div class="map-header-actions">
             <select id="editorMapSelect" class="editor-map-select" title="Select map to edit"></select>
-            <button class="btn btn-ghost btn-sm" id="editorFitBtn">Fit View</button>
             <button class="btn btn-secondary btn-sm" id="editorSyncBtn">Sync Cloud</button>
           </div>
         </div>
@@ -220,6 +230,18 @@
           <!-- Left: Interactive Editor Canvas -->
           <div class="editor-stage-wrap">
             <div class="map-stage editor-stage" id="editorStage">
+              <div class="map-zoom-controls">
+                <button class="map-zoom-btn" id="editorZoomInBtn" title="Zoom in" aria-label="Zoom in">+</button>
+                <button class="map-zoom-btn" id="editorZoomOutBtn" title="Zoom out" aria-label="Zoom out">&minus;</button>
+                <button class="map-zoom-btn" id="editorZoomFitBtn" title="Fit to view" aria-label="Fit to view">
+                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 7V4a1 1 0 0 1 1-1h3" />
+                    <path d="M13 3h3a1 1 0 0 1 1 1v3" />
+                    <path d="M17 13v3a1 1 0 0 1-1 1h-3" />
+                    <path d="M7 17H4a1 1 0 0 1-1-1v-3" />
+                  </svg>
+                </button>
+              </div>
               <canvas id="editorCanvas"></canvas>
               <div class="map-empty hidden" id="editorEmpty">
                 <div class="map-empty-title">No Cached Floorplan Yet</div>

@@ -3,17 +3,18 @@
 const zlib = require('zlib');
 const { rleDecode } = require('./map-parser');
 
+// Home Assistant Material / Tile-inspired room palette (balanced for both light & dark themes)
 const ROOM_PALETTE = [
-  [59, 130, 246],   // blue
-  [16, 185, 129],   // emerald
-  [168, 85, 247],   // purple
-  [245, 158, 11],   // amber
-  [236, 72, 153],   // pink
-  [6, 182, 212],    // cyan
-  [132, 204, 22],   // lime
-  [249, 115, 22],   // orange
-  [99, 102, 241],   // indigo
-  [20, 184, 166],   // teal
+  [3, 169, 244],    // HA primary sky blue (#03a9f4)
+  [38, 166, 154],   // teal (#26a69a)
+  [92, 107, 192],   // indigo (#5c6bc0)
+  [255, 167, 38],   // amber (#ffa726)
+  [102, 187, 106],  // green (#66bb6a)
+  [171, 71, 188],   // purple (#ab47bc)
+  [236, 64, 122],   // pink (#ec407a)
+  [38, 198, 218],   // cyan (#26c6da)
+  [255, 112, 67],   // deep orange (#ff7043)
+  [156, 204, 101],  // light green (#9ccc65)
 ];
 
 // Precompute CRC32 table for PNG chunks
@@ -72,17 +73,15 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
-function blendPixel(rgba, w, h, x, y, r, g, b, a) {
+function setPixelRgba(rgba, w, h, x, y, r, g, b, a) {
   const ix = Math.round(x);
   const iy = Math.round(y);
   if (ix < 0 || iy < 0 || ix >= w || iy >= h) return;
   const idx = (iy * w + ix) * 4;
-  const alpha = a / 255;
-  const inv = 1 - alpha;
-  rgba[idx] = Math.round(r * alpha + rgba[idx] * inv);
-  rgba[idx + 1] = Math.round(g * alpha + rgba[idx + 1] * inv);
-  rgba[idx + 2] = Math.round(b * alpha + rgba[idx + 2] * inv);
-  rgba[idx + 3] = 255;
+  rgba[idx] = r;
+  rgba[idx + 1] = g;
+  rgba[idx + 2] = b;
+  rgba[idx + 3] = a;
 }
 
 function round1(n) {
@@ -279,34 +278,20 @@ function buildLiveOverlay(parsedMap, { livePath = [], latestPose = null, isCharg
   };
 }
 
-// Render clean base floorplan occupancy grid PNG (rooms, walls, carpet, obstacles).
-// Dynamic overlays (robot, charger, path, virtual walls, no-go/no-mop zones) are rendered
-// as crisp SVG vectors in the Lovelace card so they stay razor-sharp at any zoom level.
+// Render clean base floorplan occupancy grid PNG with transparent outside background
+// so it adapts seamlessly to Home Assistant Light & Dark themes.
 function renderMapPng(parsedMap) {
   if (!parsedMap || !parsedMap.head || !parsedMap.gridRle) {
     const pw = 320;
     const ph = 200;
-    const rgba = Buffer.alloc(pw * ph * 4);
-    for (let i = 0; i < pw * ph; i++) {
-      rgba[i * 4] = 15;
-      rgba[i * 4 + 1] = 18;
-      rgba[i * 4 + 2] = 24;
-      rgba[i * 4 + 3] = 255;
-    }
+    const rgba = Buffer.alloc(pw * ph * 4); // fully transparent placeholder
     return encodePng(pw, ph, rgba);
   }
 
   const layout = computeCropLayout(parsedMap);
   const { srcW, srcH, grid, cropMinX, cropMinY, cropMaxX, cropMaxY, scale, outW, outH } = layout;
+  // Transparent outside background (alpha = 0) so card/theme background shows through
   const rgba = Buffer.alloc(outW * outH * 4);
-
-  // Dark slate background (#0f1218)
-  for (let i = 0; i < outW * outH; i++) {
-    rgba[i * 4] = 15;
-    rgba[i * 4 + 1] = 18;
-    rgba[i * 4 + 2] = 24;
-    rgba[i * 4 + 3] = 255;
-  }
 
   for (let cy = cropMinY; cy <= cropMaxY; cy++) {
     const iy = srcH - 1 - cy;
@@ -316,23 +301,26 @@ function renderMapPng(parsedMap) {
       const px = grid[rowOff + ix];
       if (px === 0x00) continue;
 
-      let r = 45, g = 60, b = 82, a = 230;
+      let r = 144, g = 164, b = 174, a = 92; // neutral unassigned floor
       if (px === 0xff) {
-        r = 148; g = 163; b = 184; a = 255;
+        // Wall: medium slate with clean contrast on both light and dark HA themes
+        r = 100; g = 116; b = 139; a = 240;
       } else if (px === 0xf7) {
-        r = 245; g = 158; b = 11; a = 255;
+        // Obstacle
+        r = 245; g = 158; b = 11; a = 235;
       } else if (px === 0xfd || px === 0xfc) {
-        r = 99; g = 102; b = 241; a = 180;
+        // Carpet
+        r = 92; g = 107; b = 192; a = 155;
       } else if (px >= 10 && px <= 109) {
         const roomId = px >= 60 ? px - 50 : px;
         const base = ROOM_PALETTE[roomId % ROOM_PALETTE.length];
-        r = base[0]; g = base[1]; b = base[2]; a = 115;
+        r = base[0]; g = base[1]; b = base[2]; a = 148;
       }
 
       const dxBase = (ix - cropMinX) * scale;
       for (let sy = 0; sy < scale; sy++) {
         for (let sx = 0; sx < scale; sx++) {
-          blendPixel(rgba, outW, outH, dxBase + sx, dyBase + sy, r, g, b, a);
+          setPixelRgba(rgba, outW, outH, dxBase + sx, dyBase + sy, r, g, b, a);
         }
       }
     }

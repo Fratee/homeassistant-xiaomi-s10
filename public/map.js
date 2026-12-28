@@ -1,16 +1,17 @@
 // Interactive HTML5 Canvas Floorplan Renderer for Xiaomi S10 (ijai.vacuum.v17)
 
+// Home Assistant Material / Tile-inspired room palette
 const ROOM_PALETTE = [
-  [59, 130, 246],   // blue
-  [16, 185, 129],   // emerald
-  [168, 85, 247],   // purple
-  [245, 158, 11],   // amber
-  [236, 72, 153],   // pink
-  [6, 182, 212],    // cyan
-  [132, 204, 22],   // lime
-  [249, 115, 22],   // orange
-  [99, 102, 241],   // indigo
-  [20, 184, 166],   // teal
+  [3, 169, 244],    // HA primary sky blue (#03a9f4)
+  [38, 166, 154],   // teal (#26a69a)
+  [92, 107, 192],   // indigo (#5c6bc0)
+  [255, 167, 38],   // amber (#ffa726)
+  [102, 187, 106],  // green (#66bb6a)
+  [171, 71, 188],   // purple (#ab47bc)
+  [236, 64, 122],   // pink (#ec407a)
+  [38, 198, 218],   // cyan (#26c6da)
+  [255, 112, 67],   // deep orange (#ff7043)
+  [156, 204, 101],  // light green (#9ccc65)
 ];
 
 function rleDecode(rle, expectedLen) {
@@ -76,7 +77,35 @@ class MapViewer {
     this.lastPinchDist = null;
 
     this._bindEvents();
+    this._bindThemeListener();
     this.resize();
+  }
+
+  _isLightTheme() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+  }
+
+  _bindThemeListener() {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onThemeChange = () => {
+      if (this.map) this._rebuildOffscreen();
+      this.render();
+    };
+    if (mq.addEventListener) mq.addEventListener('change', onThemeChange);
+    else if (mq.addListener) mq.addListener(onThemeChange);
+  }
+
+  zoomBy(factor) {
+    if (!this.map) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = (rect.width || 600) / 2;
+    const sy = (rect.height || 420) / 2;
+    const before = this.screenToImage(sx, sy);
+    this.scale = Math.max(0.5, Math.min(25, this.scale * factor));
+    this.offsetX = sx - before.x * this.scale;
+    this.offsetY = sy - before.y * this.scale;
+    this.render();
   }
 
   setTool(tool) {
@@ -347,6 +376,7 @@ class MapViewer {
     const data = imgData.data;
 
     let minX = w, minY = h, maxX = 0, maxY = 0;
+    const isLight = this._isLightTheme();
 
     for (let iy = 0; iy < h; iy++) {
       const cy = h - 1 - iy;
@@ -361,19 +391,28 @@ class MapViewer {
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
 
-        let r = 45, g = 58, b = 78, a = 235;
+        let r = isLight ? 176 : 55;
+        let g = isLight ? 190 : 71;
+        let b = isLight ? 197 : 90;
+        let a = isLight ? 135 : 210;
         if (px === 0xff) {
           // Wall
-          r = 148; g = 163; b = 184; a = 255;
+          r = isLight ? 84 : 144;
+          g = isLight ? 110 : 164;
+          b = isLight ? 122 : 174;
+          a = 245;
         } else if (px === 0xf7) {
           // Obstacle
-          r = 245; g = 158; b = 11; a = 255;
+          r = 245; g = 158; b = 11; a = 240;
         } else if (px === 0xfd || px === 0xfc) {
           // Carpet
-          r = 99; g = 102; b = 241; a = 180;
+          r = 92; g = 107; b = 192; a = isLight ? 145 : 175;
         } else if (px === 0x01 || px === 0x02 || px === 0xfe) {
           // Scanned / unassigned floor
-          r = 45; g = 60; b = 82; a = 230;
+          r = isLight ? 176 : 55;
+          g = isLight ? 190 : 71;
+          b = isLight ? 197 : 90;
+          a = isLight ? 120 : 195;
         } else if (px >= 10 && px <= 109) {
           const roomId = px >= 60 ? px - 50 : px;
           const base = ROOM_PALETTE[roomId % ROOM_PALETTE.length];
@@ -381,7 +420,7 @@ class MapViewer {
           r = base[0];
           g = base[1];
           b = base[2];
-          a = isSelected ? 215 : 105;
+          a = isSelected ? 225 : isLight ? 145 : 135;
         }
 
         const idx = dstRow + ix * 4;
@@ -589,11 +628,12 @@ class MapViewer {
     }
 
     // 4. Live LAN path from A10.12 or replayed historical path (Control mode only)
+    const isLight = this._isLightTheme();
     const isReplay = !this.editorMode && this.replayPath && this.replayPath.length > 1;
     const activeTrail = this.editorMode ? null : isReplay ? this.replayPath : this.livePath;
     if (activeTrail && activeTrail.length > 1) {
-      const cleanColor = isReplay ? '#c084fc' : '#38bdf8';
-      const navColor = 'rgba(251, 191, 36, 0.8)';
+      const cleanColor = isReplay ? (isLight ? '#8e24aa' : '#ce93d8') : (isLight ? '#0288d1' : '#29b6f6');
+      const navColor = isLight ? 'rgba(245, 124, 0, 0.9)' : 'rgba(255, 179, 0, 0.88)';
       this._drawSegmentedPath(activeTrail, {
         cleanColor,
         navColor,
@@ -615,8 +655,8 @@ class MapViewer {
       const rh = Math.abs(p2.y - p1.y);
 
       ctx.save();
-      ctx.fillStyle = 'rgba(59, 130, 246, 0.22)';
-      ctx.strokeStyle = '#60a5fa';
+      ctx.fillStyle = isLight ? 'rgba(3, 169, 244, 0.18)' : 'rgba(3, 169, 244, 0.22)';
+      ctx.strokeStyle = isLight ? '#0288d1' : '#29b6f6';
       ctx.lineWidth = 2;
       ctx.setLineDash(z === this.draftZone ? [5, 4] : []);
       ctx.fillRect(rx, ry, rw, rh);
@@ -628,14 +668,14 @@ class MapViewer {
       ctx.font = '600 11px system-ui, sans-serif';
       const label = `Zone ${i + 1} (${wm}m × ${hm}m)`;
       const tw = ctx.measureText(label).width + 10;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(28, 32, 40, 0.9)';
       ctx.fillRect(rx, Math.max(4, ry - 20), tw, 18);
-      ctx.fillStyle = '#bfdbfe';
+      ctx.fillStyle = isLight ? '#01579b' : '#b3e5fc';
       ctx.fillText(label, rx + 5, Math.max(16, ry - 7));
       ctx.restore();
     }
 
-    // 6. Room labels
+    // 6. Room labels (theme-adaptive HA pills)
     this.roomLabelRects = [];
     for (const room of this.map.rooms || []) {
       const p = this.worldToScreen(room.labelX ?? room.centroidX, room.labelY ?? room.centroidY);
@@ -648,33 +688,40 @@ class MapViewer {
       const rx = p.x - tw / 2;
       const ry = p.y - th / 2;
       this.roomLabelRects.push({ roomId: room.id, x: rx, y: ry, w: tw, h: th });
-      ctx.fillStyle = isSelected ? 'rgba(37, 99, 235, 0.92)' : 'rgba(15, 23, 42, 0.82)';
-      ctx.strokeStyle = isSelected ? '#93c5fd' : 'rgba(148, 163, 184, 0.35)';
+      ctx.fillStyle = isSelected
+        ? '#03a9f4'
+        : isLight
+        ? 'rgba(255, 255, 255, 0.92)'
+        : 'rgba(28, 32, 40, 0.86)';
+      ctx.strokeStyle = isSelected
+        ? '#0288d1'
+        : isLight
+        ? 'rgba(15, 23, 42, 0.14)'
+        : 'rgba(255, 255, 255, 0.18)';
       ctx.lineWidth = 1;
       this._roundRect(ctx, rx, ry, tw, th, 999);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = isSelected ? '#ffffff' : isLight ? '#1e293b' : '#f3f4f6';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, p.x, p.y + 0.5);
       ctx.restore();
     }
 
-    // 7. Charger dock icon (minimal vector)
+    // 7. Charger dock icon (minimal vector, theme-adaptive)
     if (this.map.charger) {
       const c = this.worldToScreen(this.map.charger.x, this.map.charger.y);
+      const dockAccent = isLight ? '#2e7d32' : '#4caf50';
       ctx.save();
       ctx.translate(c.x, c.y);
-      // Clean dark badge with crisp green ring
       ctx.beginPath();
       ctx.arc(0, 0, 9, 0, Math.PI * 2);
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = isLight ? '#ffffff' : '#1c2028';
       ctx.fill();
-      ctx.strokeStyle = '#34d399';
+      ctx.strokeStyle = dockAccent;
       ctx.lineWidth = 1.75;
       ctx.stroke();
-      // Minimal monochrome vector bolt
       ctx.beginPath();
       ctx.moveTo(1.2, -5.0);
       ctx.lineTo(-3.2, 0.5);
@@ -683,7 +730,7 @@ class MapViewer {
       ctx.lineTo(3.2, -0.5);
       ctx.lineTo(-0.2, -0.5);
       ctx.closePath();
-      ctx.fillStyle = '#34d399';
+      ctx.fillStyle = dockAccent;
       ctx.fill();
       ctx.restore();
     }
@@ -695,11 +742,11 @@ class MapViewer {
       ctx.save();
       ctx.beginPath();
       ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+      ctx.fillStyle = 'rgba(255, 152, 0, 0.26)';
       ctx.fill();
       ctx.beginPath();
       ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = '#fb8c00';
       ctx.fill();
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 1.5;
@@ -718,17 +765,17 @@ class MapViewer {
       const phi = displayPose.phi || 0;
       ctx.save();
       ctx.translate(r.x, r.y);
-      // Outer halo (green tint while charging, blue otherwise)
+      // Outer halo (green tint while charging, HA sky blue otherwise)
       ctx.beginPath();
       ctx.arc(0, 0, 14, 0, Math.PI * 2);
-      ctx.fillStyle = this.isCharging ? 'rgba(34, 197, 94, 0.32)' : 'rgba(59, 130, 246, 0.28)';
+      ctx.fillStyle = this.isCharging ? 'rgba(76, 175, 80, 0.32)' : 'rgba(3, 169, 244, 0.28)';
       ctx.fill();
       // Robot body
       ctx.beginPath();
       ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#3b82f6';
+      ctx.fillStyle = '#03a9f4';
       ctx.fill();
-      ctx.strokeStyle = this.isCharging ? '#4ade80' : '#ffffff';
+      ctx.strokeStyle = this.isCharging ? '#4caf50' : '#ffffff';
       ctx.lineWidth = 2;
       ctx.stroke();
       // Heading arrow (Y inverted on canvas -> -phi)
@@ -864,13 +911,14 @@ class MapViewer {
 
   _drawPathLegend(cw, ch, cleanColor, navColor, isReplay) {
     const ctx = this.ctx;
+    const isLight = this._isLightTheme();
     const x = 12;
     const y = ch - 34;
     const w = isReplay ? 216 : 196;
     const h = 24;
     ctx.save();
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.9)' : 'rgba(28, 32, 40, 0.84)';
+    ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)';
     ctx.lineWidth = 1;
     this._roundRect(ctx, x, y, w, h, 8);
     ctx.fill();
@@ -888,7 +936,7 @@ class MapViewer {
     ctx.moveTo(x + 10, midY);
     ctx.lineTo(x + 26, midY);
     ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = isLight ? '#1e293b' : '#f3f4f6';
     ctx.fillText(isReplay ? 'Replay Clean' : 'Cleaning', x + 32, midY + 0.5);
 
     // Navigating swatch
@@ -901,7 +949,7 @@ class MapViewer {
     ctx.lineTo(navX + 16, midY);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = '#cbd5e1';
+    ctx.fillStyle = isLight ? '#475569' : '#cbd5e1';
     ctx.fillText('Navigating', navX + 22, midY + 0.5);
     ctx.restore();
   }

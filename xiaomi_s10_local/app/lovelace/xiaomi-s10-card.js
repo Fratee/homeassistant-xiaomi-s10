@@ -204,12 +204,42 @@ class XiaomiS10Card extends HTMLElement {
     this._applyTransform();
   }
 
+  _isDarkMode() {
+    if (this._hass?.themes && typeof this._hass.themes.darkMode === 'boolean') {
+      return this._hass.themes.darkMode;
+    }
+    return window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)').matches : true;
+  }
+
   _buildDom() {
     this._built = true;
     this.shadowRoot.innerHTML = `
       <style>
         :host {
           display: block;
+          --s10-accent: var(--primary-color, #03a9f4);
+          --s10-map-bg: var(--secondary-background-color, #141820);
+          --s10-overlay-bg: rgba(28, 32, 40, 0.84);
+          --s10-overlay-hover: rgba(40, 46, 58, 0.94);
+          --s10-overlay-border: rgba(255, 255, 255, 0.14);
+          --s10-overlay-text: #f3f4f6;
+          --s10-overlay-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+          --s10-tile-bg: rgba(127, 127, 127, 0.12);
+          --s10-tile-hover: rgba(127, 127, 127, 0.2);
+          --s10-clean-color: #29b6f6;
+          --s10-nav-color: #ffb300;
+        }
+        ha-card.light-mode {
+          --s10-map-bg: var(--secondary-background-color, #f2f4f8);
+          --s10-overlay-bg: rgba(255, 255, 255, 0.9);
+          --s10-overlay-hover: rgba(255, 255, 255, 0.98);
+          --s10-overlay-border: rgba(15, 23, 42, 0.12);
+          --s10-overlay-text: #1e293b;
+          --s10-overlay-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+          --s10-tile-bg: rgba(15, 23, 42, 0.05);
+          --s10-tile-hover: rgba(15, 23, 42, 0.1);
+          --s10-clean-color: #0288d1;
+          --s10-nav-color: #f57c00;
         }
         ha-card {
           position: relative;
@@ -234,8 +264,8 @@ class XiaomiS10Card extends HTMLElement {
         }
         .title {
           font-size: 16px;
-          font-weight: 600;
-          line-height: 1.2;
+          font-weight: 500;
+          line-height: 1.25;
         }
         .subtitle {
           font-size: 12px;
@@ -249,14 +279,14 @@ class XiaomiS10Card extends HTMLElement {
         .pill {
           font-size: 11px;
           font-weight: 600;
-          padding: 3px 8px;
+          padding: 3px 9px;
           border-radius: 999px;
-          background: rgba(127, 127, 127, 0.16);
+          background: var(--s10-tile-bg);
           color: var(--primary-text-color);
         }
-        .pill.ok { background: rgba(34, 197, 94, 0.18); color: #22c55e; }
-        .pill.warn { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
-        .pill.active { background: rgba(59, 130, 246, 0.22); color: #3b82f6; }
+        .pill.ok { background: rgba(76, 175, 80, 0.18); color: #43a047; }
+        .pill.warn { background: rgba(244, 67, 54, 0.18); color: #e53935; }
+        .pill.active { background: rgba(3, 169, 244, 0.18); color: var(--s10-accent); }
 
         .toolbar {
           display: flex;
@@ -269,8 +299,8 @@ class XiaomiS10Card extends HTMLElement {
         .segmented {
           display: inline-grid;
           grid-auto-flow: column;
-          background: rgba(127, 127, 127, 0.14);
-          border-radius: 9px;
+          background: var(--s10-tile-bg);
+          border-radius: 10px;
           padding: 3px;
           gap: 3px;
         }
@@ -281,12 +311,13 @@ class XiaomiS10Card extends HTMLElement {
           color: var(--secondary-text-color);
           font-size: 12px;
           font-weight: 600;
-          padding: 5px 10px;
-          border-radius: 7px;
+          padding: 6px 11px;
+          border-radius: 8px;
           cursor: pointer;
+          transition: background 0.15s, color 0.15s;
         }
         .segmented button.active {
-          background: var(--primary-color, #3b82f6);
+          background: var(--s10-accent);
           color: #fff;
         }
 
@@ -297,8 +328,8 @@ class XiaomiS10Card extends HTMLElement {
           width: 100%;
           border-radius: 12px;
           overflow: hidden;
-          background: radial-gradient(circle at center, #141a25 0%, #0b0e14 100%);
-          border: 1px solid var(--divider-color, rgba(148, 163, 184, 0.22));
+          background: var(--s10-map-bg);
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
           touch-action: none;
           user-select: none;
           cursor: grab;
@@ -343,29 +374,29 @@ class XiaomiS10Card extends HTMLElement {
           appearance: none;
           padding: 3px 9px;
           border-radius: 999px;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+          font-family: var(--paper-font-body1_-_font-family, Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
           font-size: 11.5px;
           font-weight: 600;
           line-height: 1.25;
           white-space: nowrap;
-          color: #f8fafc;
-          background: rgba(15, 23, 42, 0.82);
-          border: 1px solid rgba(148, 163, 184, 0.38);
-          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-          backdrop-filter: blur(4px);
-          -webkit-backdrop-filter: blur(4px);
+          color: var(--s10-overlay-text);
+          background: var(--s10-overlay-bg);
+          border: 1px solid var(--s10-overlay-border);
+          box-shadow: var(--s10-overlay-shadow);
+          backdrop-filter: blur(6px);
+          -webkit-backdrop-filter: blur(6px);
           cursor: pointer;
           transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
         }
         .room-pill-overlay:hover {
-          background: rgba(30, 41, 59, 0.94);
-          border-color: rgba(147, 197, 253, 0.7);
+          background: var(--s10-overlay-hover);
+          border-color: var(--s10-accent);
         }
         .room-pill-overlay.selected {
-          background: rgba(37, 99, 235, 0.94);
-          border-color: #93c5fd;
+          background: var(--s10-accent);
+          border-color: var(--s10-accent);
           color: #ffffff;
-          box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35), 0 3px 10px rgba(0, 0, 0, 0.5);
+          box-shadow: 0 0 0 2px rgba(3, 169, 244, 0.3), var(--s10-overlay-shadow);
         }
         .labels-layer.pass-through .room-pill-overlay {
           pointer-events: none;
@@ -385,21 +416,23 @@ class XiaomiS10Card extends HTMLElement {
           appearance: none;
           width: 30px;
           height: 30px;
-          border-radius: 8px;
-          border: 1px solid rgba(148, 163, 184, 0.3);
-          background: rgba(15, 23, 42, 0.82);
-          color: #f8fafc;
+          border-radius: 9px;
+          border: 1px solid var(--s10-overlay-border);
+          background: var(--s10-overlay-bg);
+          color: var(--s10-overlay-text);
           font-size: 15px;
-          font-weight: 700;
+          font-weight: 600;
           line-height: 1;
           display: grid;
           place-items: center;
           cursor: pointer;
-          backdrop-filter: blur(4px);
+          box-shadow: var(--s10-overlay-shadow);
+          backdrop-filter: blur(6px);
+          -webkit-backdrop-filter: blur(6px);
         }
         .zoom-btn:hover {
-          background: rgba(30, 41, 59, 0.95);
-          border-color: #93c5fd;
+          background: var(--s10-overlay-hover);
+          border-color: var(--s10-accent);
         }
         .zoom-btn.fit-btn {
           font-size: 10px;
@@ -414,13 +447,15 @@ class XiaomiS10Card extends HTMLElement {
           align-items: center;
           gap: 10px;
           padding: 4px 10px;
-          border-radius: 8px;
-          background: rgba(15, 23, 42, 0.8);
-          border: 1px solid rgba(148, 163, 184, 0.28);
-          backdrop-filter: blur(4px);
+          border-radius: 9px;
+          background: var(--s10-overlay-bg);
+          border: 1px solid var(--s10-overlay-border);
+          box-shadow: var(--s10-overlay-shadow);
+          backdrop-filter: blur(6px);
+          -webkit-backdrop-filter: blur(6px);
           font-size: 11px;
           font-weight: 600;
-          color: #e2e8f0;
+          color: var(--s10-overlay-text);
           pointer-events: none;
         }
         .legend-item {
@@ -432,12 +467,12 @@ class XiaomiS10Card extends HTMLElement {
           width: 14px;
           height: 2.5px;
           border-radius: 2px;
-          background: #38bdf8;
+          background: var(--s10-clean-color);
         }
         .legend-line-nav {
           width: 14px;
           height: 0;
-          border-top: 2px dashed rgba(251, 191, 36, 0.9);
+          border-top: 2px dashed var(--s10-nav-color);
         }
 
         .action-bar {
@@ -459,22 +494,22 @@ class XiaomiS10Card extends HTMLElement {
         }
         .btn {
           appearance: none;
-          border: 1px solid var(--divider-color, rgba(148, 163, 184, 0.3));
-          background: rgba(127, 127, 127, 0.12);
+          border: none;
+          background: var(--s10-tile-bg);
           color: var(--primary-text-color);
-          border-radius: 8px;
-          padding: 6px 11px;
+          border-radius: 10px;
+          padding: 7px 12px;
           font-size: 12px;
           font-weight: 600;
           cursor: pointer;
+          transition: background 0.15s, filter 0.15s;
         }
-        .btn:hover { background: rgba(127, 127, 127, 0.22); }
+        .btn:hover { background: var(--s10-tile-hover); }
         .btn.primary {
-          background: var(--primary-color, #3b82f6);
-          border-color: transparent;
+          background: var(--s10-accent);
           color: #fff;
         }
-        .btn.primary:hover { filter: brightness(1.08); }
+        .btn.primary:hover { filter: brightness(1.06); }
 
         .rooms-row {
           display: flex;
@@ -482,22 +517,27 @@ class XiaomiS10Card extends HTMLElement {
           gap: 6px;
           margin-top: 10px;
           padding-top: 10px;
-          border-top: 1px solid var(--divider-color, rgba(148, 163, 184, 0.18));
+          border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.18));
         }
         .room-chip {
           appearance: none;
-          border: 1px solid var(--divider-color, rgba(148, 163, 184, 0.3));
-          background: rgba(127, 127, 127, 0.1);
+          border: 1px solid transparent;
+          background: var(--s10-tile-bg);
           color: var(--primary-text-color);
           border-radius: 999px;
-          padding: 5px 10px;
+          padding: 5px 11px;
           font-size: 12px;
+          font-weight: 500;
           cursor: pointer;
+          transition: background 0.12s, border-color 0.12s, color 0.12s;
+        }
+        .room-chip:hover {
+          background: var(--s10-tile-hover);
         }
         .room-chip.selected {
-          background: rgba(59, 130, 246, 0.22);
-          border-color: var(--primary-color, #3b82f6);
-          color: var(--primary-color, #60a5fa);
+          background: rgba(3, 169, 244, 0.18);
+          border-color: var(--s10-accent);
+          color: var(--s10-accent);
           font-weight: 600;
         }
         .controls-row {
@@ -506,7 +546,7 @@ class XiaomiS10Card extends HTMLElement {
           gap: 6px;
           margin-top: 10px;
           padding-top: 10px;
-          border-top: 1px solid var(--divider-color, rgba(148, 163, 184, 0.18));
+          border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.18));
         }
         .empty {
           padding: 28px 16px;
@@ -517,7 +557,7 @@ class XiaomiS10Card extends HTMLElement {
         .hidden { display: none !important; }
       </style>
 
-      <ha-card>
+      <ha-card id="cardRoot">
         <div class="header">
           <div class="title-block">
             <div class="title" id="title">Xiaomi S10</div>
@@ -895,6 +935,9 @@ class XiaomiS10Card extends HTMLElement {
     const $ = (id) => this.shadowRoot.getElementById(id);
     const entities = this._resolveEntities();
 
+    const isLight = !this._isDarkMode();
+    $('cardRoot')?.classList.toggle('light-mode', isLight);
+
     $('title').textContent = this._config.title || 'Xiaomi S10';
     $('controlsRow').classList.toggle('hidden', this._config.show_controls === false);
 
@@ -1060,7 +1103,10 @@ class XiaomiS10Card extends HTMLElement {
       );
     }
 
-    // 4. Live / Historical Cleaning & Navigation Path (pure SVG polylines, constant screen stroke width)
+    // 4. Live / Historical Cleaning & Navigation Path (pure SVG polylines, theme-adaptive)
+    const isLight = !this._isDarkMode();
+    const cleanStroke = isLight ? '#0288d1' : '#29b6f6';
+    const navStroke = isLight ? 'rgba(245,124,0,0.9)' : 'rgba(255,179,0,0.88)';
     const rawPath = overlay?.path || [];
     const legendEl = this.shadowRoot.getElementById('pathLegend');
     const allowLegend = this._config.show_legend !== false;
@@ -1081,12 +1127,12 @@ class XiaomiS10Card extends HTMLElement {
       }
       if (navD) {
         parts.push(
-          `<path d="${navD}" fill="none" stroke="rgba(251,191,36,0.85)" stroke-width="${sw(1.8)}" stroke-dasharray="${sw(5)} ${sw(4)}" stroke-linecap="round" stroke-linejoin="round" />`
+          `<path d="${navD}" fill="none" stroke="${navStroke}" stroke-width="${sw(1.8)}" stroke-dasharray="${sw(5)} ${sw(4)}" stroke-linecap="round" stroke-linejoin="round" />`
         );
       }
       if (cleanD) {
         parts.push(
-          `<path d="${cleanD}" fill="none" stroke="#38bdf8" stroke-width="${sw(2.3)}" stroke-linecap="round" stroke-linejoin="round" />`
+          `<path d="${cleanD}" fill="none" stroke="${cleanStroke}" stroke-width="${sw(2.3)}" stroke-linecap="round" stroke-linejoin="round" />`
         );
       }
       if (legendEl) legendEl.classList.toggle('hidden', !allowLegend || (!cleanD && !navD));
@@ -1105,19 +1151,24 @@ class XiaomiS10Card extends HTMLElement {
       const hm = Math.abs(z.y2 - z.y1).toFixed(1);
       const dash = z === this._draftZone ? `stroke-dasharray="${sw(5)} ${sw(4)}"` : '';
       const labelFs = 11 * iconScale;
+      const zoneFill = isLight ? 'rgba(3,169,244,0.18)' : 'rgba(3,169,244,0.22)';
+      const zoneStroke = isLight ? '#0288d1' : '#29b6f6';
+      const zoneText = isLight ? '#01579b' : '#b3e5fc';
       parts.push(
-        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="rgba(59,130,246,0.22)" stroke="#60a5fa" stroke-width="${sw(2)}" ${dash} />`,
-        `<text x="${rx + 4 * iconScale}" y="${Math.max(14 * iconScale, ry - 5 * iconScale)}" fill="#bfdbfe" font-size="${labelFs}" font-weight="600" font-family="system-ui">Zone ${idx + 1} (${wm}m × ${hm}m)</text>`
+        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${zoneFill}" stroke="${zoneStroke}" stroke-width="${sw(2)}" ${dash} />`,
+        `<text x="${rx + 4 * iconScale}" y="${Math.max(14 * iconScale, ry - 5 * iconScale)}" fill="${zoneText}" font-size="${labelFs}" font-weight="600" font-family="system-ui">Zone ${idx + 1} (${wm}m × ${hm}m)</text>`
       );
     });
 
-    // 6. Minimal Vector Charger Dock (matches web app exactly, constant crisp size)
+    // 6. Minimal Vector Charger Dock (theme-adaptive, constant crisp size)
     if (meta.charger && Number.isFinite(meta.charger.px) && Number.isFinite(meta.charger.py)) {
       const { px, py } = meta.charger;
+      const dockBg = isLight ? '#ffffff' : '#1c2028';
+      const dockAccent = isLight ? '#2e7d32' : '#4caf50';
       parts.push(
         `<g transform="translate(${px},${py}) scale(${iconScale})">`,
-        `  <circle cx="0" cy="0" r="9.5" fill="#0f172a" stroke="#34d399" stroke-width="1.8" />`,
-        `  <polygon points="1.2,-5 -3.2,0.5 0.2,0.5 -1.2,5 3.2,-0.5 -0.2,-0.5" fill="#34d399" />`,
+        `  <circle cx="0" cy="0" r="9.5" fill="${dockBg}" stroke="${dockAccent}" stroke-width="1.8" />`,
+        `  <polygon points="1.2,-5 -3.2,0.5 0.2,0.5 -1.2,5 3.2,-0.5 -0.2,-0.5" fill="${dockAccent}" />`,
         `</g>`
       );
     }
@@ -1127,8 +1178,8 @@ class XiaomiS10Card extends HTMLElement {
       const { px, py } = this._gotoPin;
       parts.push(
         `<g transform="translate(${px},${py}) scale(${iconScale})">`,
-        `  <circle cx="0" cy="0" r="10" fill="rgba(245,158,11,0.28)" />`,
-        `  <circle cx="0" cy="0" r="5" fill="#f59e0b" stroke="#ffffff" stroke-width="1.6" />`,
+        `  <circle cx="0" cy="0" r="10" fill="rgba(255,152,0,0.26)" />`,
+        `  <circle cx="0" cy="0" r="5" fill="#fb8c00" stroke="#ffffff" stroke-width="1.6" />`,
         `</g>`
       );
     }
@@ -1142,12 +1193,12 @@ class XiaomiS10Card extends HTMLElement {
 
     if (robotPose && Number.isFinite(robotPose.px) && Number.isFinite(robotPose.py)) {
       const deg = (-(robotPose.phi || 0) * 180) / Math.PI;
-      const haloFill = isCharging ? 'rgba(34,197,94,0.34)' : 'rgba(59,130,246,0.3)';
-      const ringStroke = isCharging ? '#4ade80' : '#ffffff';
+      const haloFill = isCharging ? 'rgba(76,175,80,0.32)' : 'rgba(3,169,244,0.28)';
+      const ringStroke = isCharging ? '#4caf50' : '#ffffff';
       parts.push(
         `<g transform="translate(${robotPose.px},${robotPose.py}) scale(${iconScale})">`,
         `  <circle cx="0" cy="0" r="14" fill="${haloFill}" />`,
-        `  <circle cx="0" cy="0" r="8.5" fill="#3b82f6" stroke="${ringStroke}" stroke-width="2" />`,
+        `  <circle cx="0" cy="0" r="8.5" fill="#03a9f4" stroke="${ringStroke}" stroke-width="2" />`,
         `  <polygon points="6,0 -2,-3.5 -2,3.5" fill="#ffffff" transform="rotate(${deg.toFixed(1)})" />`,
         `</g>`
       );

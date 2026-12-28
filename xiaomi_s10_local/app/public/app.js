@@ -696,7 +696,9 @@ function initMapViewer() {
       });
     });
 
-  $('fitMapBtn').addEventListener('click', () => mapViewer.fitToView());
+  $('mapZoomInBtn').addEventListener('click', () => mapViewer.zoomBy(1.35));
+  $('mapZoomOutBtn').addEventListener('click', () => mapViewer.zoomBy(1 / 1.35));
+  $('mapZoomFitBtn').addEventListener('click', () => mapViewer.fitToView());
   $('clearReplayBtn').addEventListener('click', () => {
     mapViewer.setReplayPath(null);
     $('clearReplayBtn').classList.add('hidden');
@@ -742,8 +744,8 @@ function initMapViewer() {
 
 // ===================== MAP EDITOR STUDIO =====================
 const EDITOR_ROOM_COLORS = [
-  '#3b82f6', '#10b981', '#a855f7', '#f59e0b', '#ec4899',
-  '#06b6d4', '#84cc16', '#f97316', '#6366f1', '#14b8a6',
+  '#03a9f4', '#26a69a', '#5c6bc0', '#ffa726', '#66bb6a',
+  '#ab47bc', '#ec407a', '#26c6da', '#ff7043', '#9ccc65',
 ];
 
 function renderEditorMapSelect(activeMapId) {
@@ -1111,7 +1113,9 @@ function initEditorViewer() {
       btn.addEventListener('click', () => setEditorRoomSubMode(btn.dataset.roomSub));
     });
 
-  $('editorFitBtn').addEventListener('click', () => editorViewer.fitToView());
+  $('editorZoomInBtn').addEventListener('click', () => editorViewer.zoomBy(1.35));
+  $('editorZoomOutBtn').addEventListener('click', () => editorViewer.zoomBy(1 / 1.35));
+  $('editorZoomFitBtn').addEventListener('click', () => editorViewer.fitToView());
   $('editorSyncBtn').addEventListener('click', handleCloudSyncClick);
   $('editorEmptySyncBtn').addEventListener('click', handleCloudSyncClick);
 
