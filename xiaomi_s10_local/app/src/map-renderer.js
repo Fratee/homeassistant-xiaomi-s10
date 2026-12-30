@@ -216,8 +216,139 @@ function getRenderGeometry(parsedMap) {
   };
 }
 
-// Build compact live SVG overlay payload (robot pose + downsampled segmented path)
-// Stays well under Home Assistant's 16 KB attribute limit (~5 KB max for 320 points).
+function rdpSimplify(pts, epsilon) {
+  if (pts.length <= 2 || epsilon <= 0) return pts;
+  const epsSq = epsilon * epsilon;
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1;
+  keep[pts.length - 1] = 1;
+
+  // Iterative Ramer-Douglas-Peucker to avoid call-stack limits on long trails
+  const stack = [[0, pts.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop();
+    if (end - start <= 1) continue;
+
+    const ax = pts[start].x;
+    const ay = pts[start].y;
+    const dx = pts[end].x - ax;
+    const dy = pts[end].y - ay;
+    const lenSq = dx * dx + dy * dy;
+
+    let maxDistSq = -1;
+    let splitIdx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const px = pts[i].x - ax;
+      const py = pts[i].y - ay;
+      let distSq;
+      if (lenSq === 0) {
+        distSq = px * px + py * py;
+      } else {
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq));
+        const projX = t * dx;
+        const projY = t * dy;
+        const ex = px - projX;
+        const ey = py - projY;
+        distSq = ex * ex + ey * ey;
+      }
+      if (distSq > maxDistSq) {
+        maxDistSq = distSq;
+        splitIdx = i;
+      }
+    }
+
+    if (maxDistSq > epsSq && splitIdx !== -1) {
+      keep[splitIdx] = 1;
+      stack.push([start, splitIdx], [splitIdx, end]);
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (keep[i]) out.push(pts[i]);
+  }
+  return out;
+}
+
+// Geometry-preserving, refresh-stable path encoder for HA MQTT attributes (< 16 KB limit).
+// Splits at true jumps (>1.5m) and cleaning/navigation mode changes, then applies deterministic
+// Ramer-Douglas-Peucker simplification so straight lanes & corners stay crisp and earlier
+// segments never shift shape as new points stream in.
+function buildStableOverlayPath(srcTrail, worldToOut, maxPts = 600) {
+  if (!Array.isArray(srcTrail) || srcTrail.length === 0) return [];
+
+  // 1. Split into contiguous same-mode runs (never dropping jumps or mode transitions)
+  const runs = [];
+  let curRun = null;
+  let prev = null;
+  for (const pt of srcTrail) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    const mode = pt.update !== 0 ? 1 : 0;
+    const jumped = !prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
+
+    if (jumped) {
+      if (curRun) runs.push(curRun);
+      curRun = { mode, jumped: true, pts: [pt] };
+    } else if (curRun.pts.length === 1) {
+      // Second point of a fresh run determines this segment's mode
+      curRun.mode = mode;
+      curRun.pts.push(pt);
+    } else if (mode !== curRun.mode) {
+      runs.push(curRun);
+      // Anchor new run at previous point so color transition stays visually connected
+      curRun = { mode, jumped: false, pts: [prev, pt] };
+    } else {
+      curRun.pts.push(pt);
+    }
+    prev = pt;
+  }
+  if (curRun) runs.push(curRun);
+
+  // 2. Simplify each run using fixed quantized RDP tolerances (keeps prefix stable across refreshes)
+  const epsSteps = [0.04, 0.07, 0.11, 0.16, 0.24, 0.35, 0.5];
+  const encodeRuns = (eps) => {
+    const out = [];
+    for (const run of runs) {
+      const simp = eps > 0 ? rdpSimplify(run.pts, eps) : run.pts;
+      if (simp.length === 0) continue;
+      if (run.jumped) {
+        const p0 = worldToOut(simp[0].x, simp[0].y);
+        out.push([p0.x, p0.y, 2]);
+      }
+      for (let i = 1; i < simp.length; i++) {
+        const p = worldToOut(simp[i].x, simp[i].y);
+        const last = out[out.length - 1];
+        // Skip duplicate consecutive pixel coordinates within the same run
+        if (last && last[0] === p.x && last[1] === p.y && i < simp.length - 1) continue;
+        out.push([p.x, p.y, run.mode]);
+      }
+    }
+    return out;
+  };
+
+  // For short trails (<= 120 pts) emit exact points without simplification
+  if (srcTrail.length <= 120) {
+    return encodeRuns(0);
+  }
+
+  let best = null;
+  for (const eps of epsSteps) {
+    best = encodeRuns(eps);
+    if (best.length <= maxPts) return best;
+  }
+
+  // Absolute safety cap for extreme marathon sessions: drop oldest completed points beyond maxPts
+  // while keeping the start of the kept slice as a moveTo (flag=2) so geometry never warps
+  if (best.length > maxPts) {
+    const sliced = best.slice(best.length - maxPts);
+    sliced[0] = [sliced[0][0], sliced[0][1], 2];
+    return sliced;
+  }
+  return best;
+}
+
+// Build compact live SVG overlay payload (robot pose + geometry-preserving segmented path)
+// Stays well under Home Assistant's 16 KB attribute limit (~8 KB max for 600 vertices).
 function buildLiveOverlay(
   parsedMap,
   { livePath = [], latestPose = null, isCharging = false, isActive = false, battery = null } = {}
@@ -260,27 +391,7 @@ function buildLiveOverlay(
       : isActive
       ? []
       : parsedMap.historyPath || [];
-  const maxPts = 320;
-  let sampled = srcTrail;
-  if (srcTrail.length > maxPts) {
-    sampled = [];
-    const step = srcTrail.length / maxPts;
-    for (let i = 0; i < maxPts - 1; i++) {
-      sampled.push(srcTrail[Math.floor(i * step)]);
-    }
-    sampled.push(srcTrail[srcTrail.length - 1]);
-  }
-
-  // Encode compact [px, py, flag]: 1 = cleaning, 0 = navigating, 2 = jump/moveTo
-  const path = [];
-  let prev = null;
-  for (const pt of sampled) {
-    const p = worldToOut(pt.x, pt.y);
-    const jumped = prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.5;
-    const flag = !prev || jumped ? 2 : pt.update !== 0 ? 1 : 0;
-    path.push([p.x, p.y, flag]);
-    prev = pt;
-  }
+  const path = buildStableOverlayPath(srcTrail, worldToOut, 600);
 
   return {
     mapId: head.mapHeadId,

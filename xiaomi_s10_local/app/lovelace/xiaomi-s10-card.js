@@ -1232,15 +1232,24 @@ class XiaomiS10Card extends HTMLElement {
       let cleanD = '';
       let navD = '';
       let prev = null;
+      let activeMode = null; // 0 = nav, 1 = clean, null = pen lifted
       for (const pt of rawPath) {
         const [x, y, flag] = pt;
         if (!prev || flag === 2) {
           prev = pt;
+          activeMode = null;
           continue;
         }
-        const seg = `M${prev[0]} ${prev[1]}L${x} ${y}`;
-        if (flag === 0) navD += seg;
-        else cleanD += seg;
+        const mode = flag === 0 ? 0 : 1;
+        if (activeMode === mode) {
+          if (mode === 0) navD += `L${x} ${y}`;
+          else cleanD += `L${x} ${y}`;
+        } else {
+          const seg = `M${prev[0]} ${prev[1]}L${x} ${y}`;
+          if (mode === 0) navD += seg;
+          else cleanD += seg;
+          activeMode = mode;
+        }
         prev = pt;
       }
       if (navD) {

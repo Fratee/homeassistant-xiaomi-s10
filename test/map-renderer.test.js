@@ -82,4 +82,27 @@ const overlayCharging = buildLiveOverlay(map, { livePath, latestPose: { x: 1.0, 
 assert.strictEqual(overlayCharging.pose.px, geom.charger.px, 'charging pose snaps to charger px');
 assert.strictEqual(overlayCharging.pose.py, geom.charger.py, 'charging pose snaps to charger py');
 
+// 5. Verify geometry-preserving, refresh-stable simplification on a 1200-point zigzag trail
+const zigzag = [];
+for (let row = 0; row < 12; row++) {
+  const y = -1.5 + row * 0.25;
+  const dir = row % 2 === 0 ? 1 : -1;
+  const xStart = dir === 1 ? -1.5 : 1.5;
+  const xEnd = dir === 1 ? 1.5 : -1.5;
+  for (let s = 0; s < 100; s++) {
+    const t = s / 99;
+    zigzag.push({ x: xStart + (xEnd - xStart) * t, y, update: row === 0 ? 0 : 1 });
+  }
+}
+const ovSmall = buildLiveOverlay(map, { livePath: zigzag.slice(0, 1000), isCharging: false, isActive: true });
+const ovGrown = buildLiveOverlay(map, { livePath: zigzag, isCharging: false, isActive: true });
+assert.ok(ovGrown.path.length < 60, `Expected compact corner vertices, got ${ovGrown.path.length}`);
+assert.ok(JSON.stringify(ovGrown).length < 15000, 'simplified overlay fits comfortably in HA limit');
+// All earlier simplified vertices (before the newly appended tail) must remain identical across refreshes!
+const stablePrefixLen = ovSmall.path.length - 2;
+assert.ok(stablePrefixLen >= 15, 'expected multiple preserved corners');
+for (let i = 0; i < stablePrefixLen; i++) {
+  assert.deepStrictEqual(ovGrown.path[i], ovSmall.path[i], `Vertex ${i} shifted shape on refresh!`);
+}
+
 console.log(`ALL MAP RENDERER TESTS PASSED! (rendered ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, ${png.length} bytes)`);

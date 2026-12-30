@@ -162,7 +162,7 @@ function renderState(s) {
 
   const badge = $('connBadge');
   if (s.online) {
-    badge.textContent = 'Online (LAN)';
+    badge.textContent = 'Online';
     badge.className = 'badge badge-ok';
   } else {
     badge.textContent = 'Offline';
