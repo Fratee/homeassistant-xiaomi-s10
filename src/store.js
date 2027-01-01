@@ -11,7 +11,7 @@ const MAX_SAVED_PATH_POINTS = 1000;
 const CONSUMABLE_WARN_PCT = 10;
 const LOW_BATTERY_PCT = 15;
 const PAUSED_WARN_MS = 10 * 60 * 1000; // 10 minutes
-const OFFLINE_WARN_MS = 30 * 1000; // 30 seconds continuous offline
+const OFFLINE_WARN_MS = 5 * 60 * 1000; // 5 minutes continuous offline
 
 const BLOCKED_WEBHOOK_HOSTS = new Set([
   'supervisor',
@@ -86,9 +86,13 @@ class RobotStore {
     this.settings = readJsonSafe(this.settingsPath, {
       webhookUrl: webhookUrl || '',
       consumableWarnPct: CONSUMABLE_WARN_PCT,
+      activeConsumableKeys: [],
     });
     if (webhookUrl && !this.settings.webhookUrl) {
       this.settings.webhookUrl = webhookUrl;
+    }
+    if (!Array.isArray(this.settings.activeConsumableKeys)) {
+      this.settings.activeConsumableKeys = [];
     }
 
     // Close any dangling in_progress session from a previous server restart
@@ -111,11 +115,29 @@ class RobotStore {
     this.lastFaultCode = null;
     this.wasCleaning = false;
 
-    // Seed activeAlerts with any existing unacknowledged consumable alerts so restarts don't re-spam
+    // Seed activeAlerts with any previously notified consumables (persisted even after Clear or >200 alerts)
+    for (const key of this.settings.activeConsumableKeys) {
+      if (typeof key === 'string' && key.startsWith('consumable:')) {
+        this.activeAlerts.add(key);
+      }
+    }
     for (const n of this.notifications) {
       if (!n.resolved && n.key && n.key.startsWith('consumable:')) {
         this.activeAlerts.add(n.key);
       }
+    }
+  }
+
+  _syncPersistedConsumableAlerts() {
+    const next = Array.from(this.activeAlerts)
+      .filter((k) => k.startsWith('consumable:'))
+      .sort();
+    const prev = Array.isArray(this.settings.activeConsumableKeys)
+      ? this.settings.activeConsumableKeys
+      : [];
+    if (next.length !== prev.length || next.some((k, i) => k !== prev[i])) {
+      this.settings.activeConsumableKeys = next;
+      this._saveSettings();
     }
   }
 
@@ -138,7 +160,10 @@ class RobotStore {
   }
 
   getSettings() {
-    return { ...this.settings };
+    return {
+      webhookUrl: this.settings.webhookUrl,
+      consumableWarnPct: this.settings.consumableWarnPct,
+    };
   }
 
   updateSettings(patch) {
@@ -160,7 +185,10 @@ class RobotStore {
   // --- Notifications ---
   emitAlert({ key, severity = 'warning', category = 'robot', title, message, details = null }) {
     if (key && this.activeAlerts.has(key)) return null;
-    if (key) this.activeAlerts.add(key);
+    if (key) {
+      this.activeAlerts.add(key);
+      if (key.startsWith('consumable:')) this._syncPersistedConsumableAlerts();
+    }
 
     const note = {
       id: crypto.randomBytes(6).toString('hex'),
@@ -186,6 +214,7 @@ class RobotStore {
   resolveAlert(key) {
     if (!this.activeAlerts.has(key)) return false;
     this.activeAlerts.delete(key);
+    if (key && key.startsWith('consumable:')) this._syncPersistedConsumableAlerts();
     let changed = false;
     for (const n of this.notifications) {
       if (n.key === key && !n.resolved) {
@@ -223,8 +252,10 @@ class RobotStore {
   }
 
   clearNotifications() {
+    // Keep activeAlerts intact (and persist active consumable keys) so ongoing conditions
+    // like 0% consumables do not immediately re-trigger on the next poll or after restart.
+    this._syncPersistedConsumableAlerts();
     this.notifications = [];
-    this.activeAlerts.clear();
     this._saveNotifications();
   }
 
@@ -305,16 +336,16 @@ class RobotStore {
   processState(state, livePath = []) {
     const now = Date.now();
 
-    // 1. Offline detection (debounced 30s)
+    // 1. Offline detection (debounced > 5 min)
     if (!state.online) {
       if (!this.offlineSince) this.offlineSince = now;
-      if (now - this.offlineSince >= OFFLINE_WARN_MS) {
+      if (now - this.offlineSince > OFFLINE_WARN_MS) {
         this.emitAlert({
           key: 'connectivity:offline',
           severity: 'warning',
           category: 'connectivity',
           title: 'Robot Offline',
-          message: `Xiaomi S10 has been unreachable on LAN for over 30s (${state.error || 'timeout'}).`,
+          message: `Xiaomi S10 has been unreachable on LAN for over 5 minutes (${state.error || 'timeout'}).`,
         });
       }
       return;
@@ -399,6 +430,10 @@ class RobotStore {
       ];
       for (const c of checks) {
         const alertKey = `consumable:${c.key}`;
+        if (threshold <= 0) {
+          this.resolveAlert(alertKey);
+          continue;
+        }
         if (typeof c.item?.life === 'number') {
           if (c.item.life <= threshold) {
             this.emitAlert({
@@ -545,4 +580,5 @@ module.exports = {
   validateWebhookUrl,
   CONSUMABLE_WARN_PCT,
   LOW_BATTERY_PCT,
+  OFFLINE_WARN_MS,
 };

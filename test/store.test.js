@@ -2,7 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { RobotStore } = require('../src/store');
+const { RobotStore, OFFLINE_WARN_MS } = require('../src/store');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 's10-store-test-'));
 
@@ -137,6 +137,92 @@ try {
   );
   const sideAlertsAfterReload = reloaded.getNotifications().items.filter((n) => n.key === 'consumable:side');
   assert.strictEqual(sideAlertsAfterReload.length, 1, 'Consumable alert must not re-spam after reload');
+
+  // Clearing notifications must NOT cause ongoing 0% consumables to re-trigger on next poll or restart
+  reloaded.clearNotifications();
+  assert.strictEqual(reloaded.getNotifications().items.length, 0);
+  reloaded.processState(
+    makeState({
+      consumables: {
+        mainBrush: { life: 80, hours: 288 },
+        sideBrush: { life: 0, hours: 0 },
+        hepa: { life: 0, hours: 0 },
+        mop: { life: 90, hours: 162 },
+      },
+    })
+  );
+  assert.strictEqual(
+    reloaded.getNotifications().items.length,
+    0,
+    'Consumable alerts must stay silent after Clear'
+  );
+
+  const reloadedAfterClear = new RobotStore({ dataDir: tmpDir });
+  reloadedAfterClear.processState(
+    makeState({
+      consumables: {
+        mainBrush: { life: 80, hours: 288 },
+        sideBrush: { life: 0, hours: 0 },
+        hepa: { life: 0, hours: 0 },
+        mop: { life: 90, hours: 162 },
+      },
+    })
+  );
+  assert.strictEqual(
+    reloadedAfterClear.getNotifications().items.length,
+    0,
+    'Consumable alerts must stay silent after Clear + restart'
+  );
+
+  // Resetting a consumable back to 100% resolves it, so a future drop to 0% alerts again
+  reloadedAfterClear.processState(
+    makeState({
+      consumables: {
+        mainBrush: { life: 80, hours: 288 },
+        sideBrush: { life: 100, hours: 180 },
+        hepa: { life: 0, hours: 0 },
+        mop: { life: 90, hours: 162 },
+      },
+    })
+  );
+  reloadedAfterClear.processState(
+    makeState({
+      consumables: {
+        mainBrush: { life: 80, hours: 288 },
+        sideBrush: { life: 0, hours: 0 },
+        hepa: { life: 0, hours: 0 },
+        mop: { life: 90, hours: 162 },
+      },
+    })
+  );
+  assert.strictEqual(
+    reloadedAfterClear.getNotifications().items.filter((n) => n.key === 'consumable:side').length,
+    1,
+    'Consumable alert should trigger again after reset and subsequent depletion'
+  );
+
+  // 6. Offline alert only triggers after > 5 minutes continuous offline
+  assert.strictEqual(OFFLINE_WARN_MS, 5 * 60 * 1000, 'Offline warn threshold should be 5 minutes');
+  reloaded.processState({ online: false, error: 'timeout' });
+  assert.strictEqual(
+    reloaded.getNotifications().items.filter((n) => n.key === 'connectivity:offline').length,
+    0,
+    'Offline alert must not fire immediately'
+  );
+  reloaded.offlineSince = Date.now() - (OFFLINE_WARN_MS - 1000);
+  reloaded.processState({ online: false, error: 'timeout' });
+  assert.strictEqual(
+    reloaded.getNotifications().items.filter((n) => n.key === 'connectivity:offline').length,
+    0,
+    'Offline alert must not fire before 5 minutes'
+  );
+  reloaded.offlineSince = Date.now() - OFFLINE_WARN_MS - 1000;
+  reloaded.processState({ online: false, error: 'timeout' });
+  assert.strictEqual(
+    reloaded.getNotifications().items.filter((n) => n.key === 'connectivity:offline').length,
+    1,
+    'Offline alert must fire after > 5 minutes'
+  );
 
   // Acknowledge all
   reloaded.acknowledgeNotification(null);

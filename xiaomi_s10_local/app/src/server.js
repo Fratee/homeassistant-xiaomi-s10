@@ -591,6 +591,7 @@ function startServer() {
         const acknowledged = store.acknowledgeNotification(id);
         const summary = store.getNotifications({ limit: 50 });
         broadcast('notifications', summary);
+        mqttBridge?.publishAlertsAndHistory();
         return sendJson(res, 200, { ok: true, acknowledged, ...summary });
       }
 
@@ -598,6 +599,7 @@ function startServer() {
         store.clearNotifications();
         const summary = store.getNotifications({ limit: 50 });
         broadcast('notifications', summary);
+        mqttBridge?.publishAlertsAndHistory();
         return sendJson(res, 200, { ok: true, ...summary });
       }
 
