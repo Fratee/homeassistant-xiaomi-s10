@@ -35,6 +35,7 @@ class XiaomiS10Card extends HTMLElement {
     this._zoom = 1;
     this._panX = 0;
     this._panY = 0;
+    this._lastSvgZoom = null;
     this._pointers = new Map();
     this._isPanning = false;
     this._isDraggingZone = false;
@@ -210,14 +211,19 @@ class XiaomiS10Card extends HTMLElement {
     this._callVacuum('send_command', { command: JSON.stringify(payloadObj) });
   }
 
-  _clampPan() {
-    const wrap = this.shadowRoot.getElementById('mapWrap');
+  _getViewportSize() {
     const vp = this.shadowRoot.getElementById('mapViewport');
-    if (!wrap || !vp) return;
-    const ww = wrap.clientWidth || 1;
-    const wh = wrap.clientHeight || 1;
-    const vw = (vp.offsetWidth || ww) * this._zoom;
-    const vh = (vp.offsetHeight || wh) * this._zoom;
+    const wrap = this.shadowRoot.getElementById('mapWrap');
+    const w = (vp && vp.clientWidth) || (wrap && wrap.clientWidth) || 0;
+    const h = (vp && vp.clientHeight) || (wrap && wrap.clientHeight) || 0;
+    return { w, h };
+  }
+
+  _clampPan() {
+    const { w: ww, h: wh } = this._getViewportSize();
+    if (!ww || !wh) return;
+    const vw = ww * this._zoom;
+    const vh = wh * this._zoom;
 
     if (vw <= ww) {
       this._panX = (ww - vw) / 2;
@@ -233,31 +239,91 @@ class XiaomiS10Card extends HTMLElement {
     }
   }
 
-  _applyTransform() {
-    const vp = this.shadowRoot.getElementById('mapViewport');
-    if (!vp) return;
-    this._clampPan();
-    vp.style.transform = `translate(${this._panX}px, ${this._panY}px) scale(${this._zoom})`;
-    // Keep HTML room label pills & SVG vector icons crisp & constant visual size regardless of zoom level
-    const inv = 1 / this._zoom;
-    const labelsLayer = this.shadowRoot.getElementById('labelsLayer');
-    if (labelsLayer) {
-      labelsLayer.style.setProperty('--inv-zoom', String(inv));
+  _renderCanvas() {
+    const canvas = this.shadowRoot.getElementById('mapCanvas');
+    const imgEl = this.shadowRoot.getElementById('mapImg');
+    if (!canvas || !imgEl) return;
+    if (!imgEl.complete || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
+
+    const { w: cw, h: ch } = this._getViewportSize();
+    if (!cw || !ch) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.round(cw * dpr));
+    const targetH = Math.max(1, Math.round(ch * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
-    this._renderSvgOverlay();
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(imgEl, this._panX, this._panY, cw * this._zoom, ch * this._zoom);
+
+    canvas.classList.remove('hidden');
+    imgEl.classList.add('canvas-active');
+  }
+
+  _updateSvgViewBox(meta) {
+    const svg = this.shadowRoot.getElementById('mapSvg');
+    if (!svg || !meta) return;
+    const { w: cw, h: ch } = this._getViewportSize();
+    if (!cw || !ch) {
+      svg.setAttribute('viewBox', `0 0 ${meta.imgW} ${meta.imgH}`);
+      return;
+    }
+    const vbW = meta.imgW / this._zoom;
+    const vbH = meta.imgH / this._zoom;
+    const vbX = (-this._panX / (cw * this._zoom)) * meta.imgW;
+    const vbY = (-this._panY / (ch * this._zoom)) * meta.imgH;
+    svg.setAttribute('viewBox', `${vbX.toFixed(3)} ${vbY.toFixed(3)} ${vbW.toFixed(3)} ${vbH.toFixed(3)}`);
+  }
+
+  _positionRoomLabels() {
+    const layer = this.shadowRoot.getElementById('labelsLayer');
+    if (!layer) return;
+    const { w: cw, h: ch } = this._getViewportSize();
+    if (!cw || !ch) return;
+    const scaledW = cw * this._zoom;
+    const scaledH = ch * this._zoom;
+    layer.querySelectorAll('.room-pill-overlay').forEach((btn) => {
+      const nx = Number(btn.dataset.nx);
+      const ny = Number(btn.dataset.ny);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+      const sx = nx * scaledW + this._panX;
+      const sy = ny * scaledH + this._panY;
+      btn.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+    });
+  }
+
+  _applyTransform(forceSvgRebuild = false) {
+    this._clampPan();
+    this._renderCanvas();
+    this._positionRoomLabels();
+    const meta = this._getMeta(this._resolveEntities());
+    if (meta) {
+      this._updateSvgViewBox(meta);
+    }
+    if (forceSvgRebuild || this._lastSvgZoom !== this._zoom) {
+      this._renderSvgOverlay();
+    }
   }
 
   _resetView() {
     this._zoom = 1;
     this._panX = 0;
     this._panY = 0;
-    this._applyTransform();
+    this._applyTransform(true);
   }
 
   _zoomAt(factor, clientX, clientY) {
-    const wrap = this.shadowRoot.getElementById('mapWrap');
-    if (!wrap) return;
-    const rect = wrap.getBoundingClientRect();
+    const vp = this.shadowRoot.getElementById('mapViewport') || this.shadowRoot.getElementById('mapWrap');
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
     const sx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
     const sy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
 
@@ -270,7 +336,7 @@ class XiaomiS10Card extends HTMLElement {
     this._zoom = nextZoom;
     this._panX = sx - mapX * nextZoom;
     this._panY = sy - mapY * nextZoom;
-    this._applyTransform();
+    this._applyTransform(true);
   }
 
   _isDarkMode() {
@@ -412,8 +478,7 @@ class XiaomiS10Card extends HTMLElement {
         .map-viewport {
           position: relative;
           width: 100%;
-          transform-origin: 0 0;
-          will-change: transform;
+          overflow: hidden;
         }
         .map-img {
           display: block;
@@ -421,6 +486,17 @@ class XiaomiS10Card extends HTMLElement {
           height: auto;
           pointer-events: none;
           image-rendering: pixelated;
+        }
+        .map-img.canvas-active {
+          opacity: 0;
+        }
+        .map-canvas {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          display: block;
+          pointer-events: none;
         }
         .map-svg {
           position: absolute;
@@ -433,11 +509,13 @@ class XiaomiS10Card extends HTMLElement {
           position: absolute;
           inset: 0;
           pointer-events: none;
-          --inv-zoom: 1;
+          overflow: hidden;
         }
         .room-pill-overlay {
           position: absolute;
-          transform: translate(-50%, -50%) scale(var(--inv-zoom));
+          left: 0;
+          top: 0;
+          transform: translate(-50%, -50%);
           transform-origin: center center;
           pointer-events: auto;
           appearance: none;
@@ -693,6 +771,7 @@ class XiaomiS10Card extends HTMLElement {
           </div>
           <div class="map-viewport" id="mapViewport">
             <img class="map-img hidden" id="mapImg" alt="Floorplan" />
+            <canvas class="map-canvas hidden" id="mapCanvas"></canvas>
             <svg class="map-svg hidden" id="mapSvg" preserveAspectRatio="none"></svg>
             <div class="labels-layer hidden" id="labelsLayer"></div>
           </div>
@@ -720,10 +799,10 @@ class XiaomiS10Card extends HTMLElement {
 
     const $ = (id) => this.shadowRoot.getElementById(id);
 
-    // Recompute constant-size SVG vector icons once image paints or card resizes
-    $('mapImg').addEventListener('load', () => this._renderSvgOverlay());
+    // Redraw crisp canvas + SVG viewBox & constant-size vector icons once image paints or card resizes
+    $('mapImg').addEventListener('load', () => this._applyTransform(true));
     if (typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => this._renderSvgOverlay()).observe($('mapWrap'));
+      new ResizeObserver(() => this._applyTransform(true)).observe($('mapWrap'));
     }
 
     // Zoom buttons
@@ -817,13 +896,15 @@ class XiaomiS10Card extends HTMLElement {
 
     // Pan, Zoom (wheel + pinch), Room pill tap, Zone drag, and Go-To click on mapWrap
     const wrap = $('mapWrap');
-    const svg = $('mapSvg');
+    const vp = $('mapViewport');
 
     const getMapPixelPoint = (clientX, clientY, meta) => {
-      // getBoundingClientRect on the transformed svg automatically accounts for pan & zoom!
-      const rect = svg.getBoundingClientRect();
-      const px = ((clientX - rect.left) / rect.width) * meta.imgW;
-      const py = ((clientY - rect.top) / rect.height) * meta.imgH;
+      const rect = vp.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { px: 0, py: 0 };
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const px = ((sx - this._panX) / (rect.width * this._zoom)) * meta.imgW;
+      const py = ((sy - this._panY) / (rect.height * this._zoom)) * meta.imgH;
       return { px: Math.max(0, Math.min(meta.imgW, px)), py: Math.max(0, Math.min(meta.imgH, py)) };
     };
 
@@ -901,7 +982,7 @@ class XiaomiS10Card extends HTMLElement {
         if (this._lastPinchDist && dist > 10) {
           this._zoomAt(dist / this._lastPinchDist, mid.x, mid.y);
         } else {
-          this._applyTransform();
+          this._applyTransform(false);
         }
         this._lastPinchDist = dist;
         this._lastPinchMid = mid;
@@ -925,7 +1006,7 @@ class XiaomiS10Card extends HTMLElement {
         wrap.classList.add('panning');
         this._panX = this._dragStart.panX + (ev.clientX - this._dragStart.x);
         this._panY = this._dragStart.panY + (ev.clientY - this._dragStart.y);
-        this._applyTransform();
+        this._applyTransform(false);
       }
     });
 
@@ -1086,11 +1167,12 @@ class XiaomiS10Card extends HTMLElement {
     const camState = entities.camera ? this._hass.states[entities.camera] : null;
     const meta = this._getMeta(entities);
     const imgEl = $('mapImg');
+    const canvasEl = $('mapCanvas');
     const svgEl = $('mapSvg');
     const labelsLayer = $('labelsLayer');
     const emptyEl = $('mapEmpty');
 
-    const busy = this._isDraggingZone || this._isPanning;
+    const busy = this._isDraggingZone || this._isPanning || this._pointers.size >= 2;
 
     // Base floorplan PNG updates whenever a fresh base image is rendered (renderedAt changes on startup/sync)
     if (camState?.attributes?.entity_picture) {
@@ -1103,15 +1185,18 @@ class XiaomiS10Card extends HTMLElement {
       }
       imgEl.classList.remove('hidden');
       emptyEl.classList.add('hidden');
+      if (!busy) this._renderCanvas();
     } else {
       imgEl.classList.add('hidden');
+      imgEl.classList.remove('canvas-active');
+      canvasEl.classList.add('hidden');
       emptyEl.classList.remove('hidden');
     }
 
     if (meta) {
       svgEl.classList.remove('hidden');
       labelsLayer.classList.remove('hidden');
-      svgEl.setAttribute('viewBox', `0 0 ${meta.imgW} ${meta.imgH}`);
+      this._updateSvgViewBox(meta);
       this._renderRoomLabels(meta);
       this._renderRoomsStrip(meta.rooms || []);
       if (!busy) this._renderSvgOverlay(meta, overlay, vacState);
@@ -1137,15 +1222,15 @@ class XiaomiS10Card extends HTMLElement {
     const orderList = Array.from(this._selectedRooms);
     layer.innerHTML = rooms
       .map((r) => {
-        const leftPct = ((r.px / meta.imgW) * 100).toFixed(3);
-        const topPct = ((r.py / meta.imgH) * 100).toFixed(3);
+        const nx = (r.px / meta.imgW).toFixed(6);
+        const ny = (r.py / meta.imgH).toFixed(6);
         const order = orderList.indexOf(Number(r.id)) + 1;
         const sel = order > 0;
         const nameEsc = this._esc(r.name);
-        return `<button class="room-pill-overlay ${sel ? 'selected' : ''}" data-room-id="${r.id}" data-room-name="${nameEsc}" style="left:${leftPct}%;top:${topPct}%;">${sel ? `<span class="order-badge">${order}</span>` : ''}${nameEsc}</button>`;
+        return `<button class="room-pill-overlay ${sel ? 'selected' : ''}" data-room-id="${r.id}" data-room-name="${nameEsc}" data-nx="${nx}" data-ny="${ny}">${sel ? `<span class="order-badge">${order}</span>` : ''}${nameEsc}</button>`;
       })
       .join('');
-    this._applyTransform();
+    this._applyTransform(true);
   }
 
   _renderRoomsStrip(rooms) {
@@ -1175,9 +1260,11 @@ class XiaomiS10Card extends HTMLElement {
     const svg = this.shadowRoot.getElementById('mapSvg');
     if (!meta || !svg) return;
 
-    // Scale factor from SVG viewBox units to CSS screen pixels so icons, strokes & dashes stay constant size at any zoom
-    const rect = svg.getBoundingClientRect();
-    const pxPerSvg = rect.width > 0 ? rect.width / meta.imgW : 1;
+    // Keep viewBox synced and compute SVG-to-CSS pixel ratio so icons, strokes & dashes stay crisp & constant size
+    this._updateSvgViewBox(meta);
+    this._lastSvgZoom = this._zoom;
+    const { w: cw } = this._getViewportSize();
+    const pxPerSvg = cw > 0 ? (cw * this._zoom) / meta.imgW : this._zoom;
     const iconScale = pxPerSvg > 0 ? 1 / pxPerSvg : 1 / this._zoom;
     const sw = (px) => (px * iconScale).toFixed(2);
 
